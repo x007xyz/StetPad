@@ -63,16 +63,22 @@ test('the inline footnote is reachable by Tab and returns focus when dismissed',
 })
 
 test('markers in the folder editor are visible but not interactive', async ({ page, request }) => {
+  const headers = { Authorization: 'Bearer dev' }
   const folder = await request.post('/api/folders', {
-    headers: { Authorization: 'Bearer dev' },
+    headers,
     data: { name: 'Footnote folder' },
   })
   await expect(folder).toBeOK()
-  await openDocument(page, request, 'zh', (await folder.json()).id)
-  const marker = page.locator('.fn-num')
-  await expect(marker).toHaveText('[1]')
-  await expect(marker).not.toHaveAttribute('role', 'button')
-  await expect(marker).not.toHaveAttribute('tabindex', '0')
+  const { id } = await folder.json()
+  try {
+    await openDocument(page, request, 'zh', id)
+    const marker = page.locator('.fn-num')
+    await expect(marker).toHaveText('[1]')
+    await expect(marker).not.toHaveAttribute('role', 'button')
+    await expect(marker).not.toHaveAttribute('tabindex', '0')
+  } finally {
+    await expect(await request.delete(`/api/folders/${id}`, { headers })).toBeOK()
+  }
 })
 
 test('Escape closes a footnote without stealing focus from the AI composer', async ({ page, request }) => {

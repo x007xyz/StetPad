@@ -1188,11 +1188,15 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (format === 'html') {
       const { svg } = await prepareRenders(blocks, clientSvgs, { png: false, cache: renderCache.forDoc(doc.id) })
       const embedded = await Promise.all(blocks.map(async (block) => {
-        if (block.type !== 'image') return block
-        const asset = await readAsset(String(block.attrs.src ?? ''))
-        if (!asset) return block
+        const key = block.type === 'image' ? 'src'
+          : block.type === 'drawio' ? 'preview'
+            : block.type === 'linkCard' ? 'image'
+              : block.type === 'video' ? 'poster' : null
+        if (!key) return block
+        const asset = await readAsset(String(block.attrs[key] ?? ''))
+        if (!asset || !IMAGE_TYPES.has(asset.mime)) return block
         const src = `data:${asset.mime};base64,${Buffer.from(asset.data).toString('base64')}`
-        return { ...block, attrs: { ...block.attrs, src } }
+        return { ...block, attrs: { ...block.attrs, [key]: src } }
       }))
       return c.html(blocksToHtml(embedded, doc.title, { renders: svg }))
     }

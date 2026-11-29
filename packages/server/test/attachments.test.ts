@@ -229,7 +229,7 @@ describe('exports and packages', () => {
     const html = await (await call(`/api/docs/${sourceId}/export?format=html`)).text()
     expect(html).toContain(`<p class="attachment"><a href="${pdfUrl}" download="report.pdf">report.pdf</a> (2 KB)</p>`)
     expect(html).toContain('<a class="link-card" href="https://blog.example.test/post" target="_blank" rel="noopener noreferrer">')
-    expect(html).toContain(`<img src="${pngUrl}" alt="">`)
+    expect(html).toContain(`<img src="data:image/png;base64,${Buffer.from(PNG).toString('base64')}" alt="">`)
   })
 
   it('exports Word', async () => {

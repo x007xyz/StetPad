@@ -2,6 +2,7 @@ import { t } from '../i18n'
 import { Extension, Node, mergeAttributes, textblockTypeInputRule } from '@tiptap/core'
 import { DOMSerializer } from '@tiptap/pm/model'
 import { Plugin, TextSelection } from '@tiptap/pm/state'
+import { ReplaceStep } from '@tiptap/pm/transform'
 import { ySyncPluginKey } from '@tiptap/y-tiptap'
 import { AI_DIAGRAM_NEW_EVENT, codeBlockView, diagramEditingPlugin, type AiDiagramNewRequest } from './diagram'
 import { DRAWIO_PREVIEW, drawioNodeView } from './drawio'
@@ -652,9 +653,27 @@ export const BlockId = Extension.create({
   addProseMirrorPlugins() {
     return [
       new Plugin({
-        appendTransaction(trs, _old, state) {
+        appendTransaction(trs, oldState, state) {
           // Only repair after local edits; a remote peer repairs its own.
-          if (!trs.some((t) => t.docChanged && !t.getMeta(ySyncPluginKey))) return null
+          const local = trs.filter((t) => t.docChanged && !t.getMeta(ySyncPluginKey))
+          if (local.length === 0) return null
+          // Plain inline edits inside an existing block cannot add or duplicate blockIds.
+          if (
+            oldState.doc.childCount === state.doc.childCount &&
+            local.every((t) =>
+              t.steps.every((s, idx) => {
+                if (!(s instanceof ReplaceStep)) return false
+                if (s.slice.openStart !== 0 || s.slice.openEnd !== 0) return false
+                if (s.slice.size > 0 && !s.slice.content.firstChild?.isInline) return false
+                const docBefore = t.docs[idx]!
+                const $from = docBefore.resolve(s.from)
+                const $to = docBefore.resolve(s.to)
+                return $from.depth >= 1 && $from.sameParent($to) && !!$from.node(1).attrs.blockId
+              }),
+            )
+          ) {
+            return null
+          }
           const seen = new Set<string>()
           let tr = null
           let pos = 0

@@ -1,6 +1,6 @@
 import { Mark, mergeAttributes, type Editor } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
-import { Plugin } from '@tiptap/pm/state'
+import { Plugin, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import type { FootnoteInfo } from '@stetpad/crdt'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -64,7 +64,13 @@ export const Footnote = Mark.create<FootnoteOptions>({
       new Plugin({
         state: {
           init: (_, state) => numberWidgets(state.doc, onOpen, onLeave),
-          apply: (tr, old, _prev, next) => (tr.docChanged ? numberWidgets(next.doc, onOpen, onLeave) : old),
+          apply: (tr, old, prev, next) => {
+            if (!tr.docChanged) return old
+            if (!trTouchesMark(tr, prev.doc, next.doc, 'footnote')) {
+              return old === DecorationSet.empty ? old : old.map(tr.mapping, next.doc)
+            }
+            return numberWidgets(next.doc, onOpen, onLeave)
+          },
         },
         props: {
           decorations(state) {
@@ -82,6 +88,52 @@ export interface FootnoteSpot {
   /** Start of the first run and end of the last run of this id. */
   from: number
   to: number
+}
+
+function rangeHasMark(doc: PMNode, from: number, to: number, markName: string): boolean {
+  const a = Math.max(0, from)
+  const b = Math.min(doc.content.size, to)
+  if (a >= b) return false
+  let found = false
+  doc.nodesBetween(a, b, (node) => {
+    if (found) return false
+    if (node.isText && node.marks.some((m) => m.type.name === markName)) {
+      found = true
+      return false
+    }
+    return true
+  })
+  return found
+}
+
+/** True when a transaction may have added, removed, or edited text carrying `markName`. */
+export function trTouchesMark(tr: Transaction, prev: PMNode, next: PMNode, markName: string): boolean {
+  for (const step of tr.steps) {
+    const mark = (step as { mark?: { type?: { name?: string } } }).mark
+    if (mark) {
+      if (mark.type?.name === markName) return true
+      continue
+    }
+    const s = step as { from?: number; to?: number }
+    if (typeof s.from !== 'number' || typeof s.to !== 'number') return true
+  }
+  let touched = false
+  tr.mapping.maps.forEach((map, i) => {
+    if (touched) return
+    const prevMap = tr.mapping.slice(0, i).invert()
+    const nextMap = tr.mapping.slice(i + 1)
+    map.forEach((oldStart, oldEnd, newStart, newEnd) => {
+      if (touched) return
+      const oFrom = prevMap.map(oldStart, -1)
+      const oTo = prevMap.map(oldEnd, 1)
+      const nFrom = nextMap.map(newStart, -1)
+      const nTo = nextMap.map(newEnd, 1)
+      if (rangeHasMark(prev, oFrom, oTo, markName) || rangeHasMark(next, nFrom, nTo, markName)) {
+        touched = true
+      }
+    })
+  })
+  return touched
 }
 
 /** Footnotes in document order, one entry per id. */

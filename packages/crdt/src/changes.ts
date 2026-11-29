@@ -9,11 +9,17 @@ import {
   changes,
   content,
   elementId,
+  forEachBlock,
+  forEachBlockText,
   idKey,
+  mergeClientRanges,
+  rangesOverlap,
   rawChars,
   type ChangeRecord,
   type CharId,
+  type ClientRanges,
 } from './doc'
+import { footnotesOf, type FootnoteBlockLike, type FootnoteInfo } from './footnotes'
 
 /**
  * Tracked changes as id sets.
@@ -84,20 +90,55 @@ export interface Index {
   ins: Map<string, string[]>
   del: Map<string, string[]>
   status: Map<string, Status>
+  /** True when at least one change record is pending. */
+  hasPending: boolean
+  /** True when at least one pending insertion range exists. */
+  hasPendingIns: boolean
+  /** True when at least one active (pending or hiding) range is indexed. */
+  hasEntries: boolean
+  /** Per-client merged sorted intervals for O(log R) item overlap checks. */
+  clientRanges: ClientRanges
 }
 
 /**
  * Per-item lookup of the changes that touch it.
- * Prototype implementation: expands every range to single ids.
  */
-export function buildIndex(doc: Y.Doc, settledOnly = false): Index {
-  const idx: Index = { ins: new Map(), del: new Map(), status: new Map() }
-  changes(doc).forEach((rec, id) => {
-    idx.status.set(id, statusOf(rec, settledOnly))
+const indexCache = new WeakMap<Y.Doc, { all?: Index; settled?: Index }>()
+
+function computeIndex(doc: Y.Doc, settledOnly: boolean): Index {
+  const all = changes(doc)
+  const idx: Index = {
+    ins: new Map(),
+    del: new Map(),
+    status: new Map(),
+    hasPending: false,
+    hasPendingIns: false,
+    hasEntries: false,
+    clientRanges: new Map(),
+  }
+  if (all.size === 0) return idx
+  const rawRanges = new Map<number, [number, number][]>()
+  all.forEach((rec, id) => {
+    const status = statusOf(rec, settledOnly)
+    idx.status.set(id, status)
+    const settled = rec.get('settled') as Decision | undefined
     for (const side of ['ins', 'del'] as const) {
+      if ((settled === 'accept' && side === 'ins') || (settled === 'reject' && side === 'del')) continue
       const arr = rec.get(side) as Y.Array<Range> | undefined
-      if (!arr) continue
+      if (!arr || arr.length === 0) continue
       for (const [client, clock, len] of arr.toArray()) {
+        if (len <= 0) continue
+        idx.hasEntries = true
+        if (status === 'pending') {
+          idx.hasPending = true
+          if (side === 'ins') idx.hasPendingIns = true
+        }
+        let pairs = rawRanges.get(client)
+        if (!pairs) {
+          pairs = []
+          rawRanges.set(client, pairs)
+        }
+        pairs.push([clock, clock + len])
         for (let i = 0; i < len; i++) {
           const k = idKey(client, clock + i)
           const list = idx[side].get(k)
@@ -107,7 +148,29 @@ export function buildIndex(doc: Y.Doc, settledOnly = false): Index {
       }
     }
   })
+  idx.clientRanges = mergeClientRanges(rawRanges)
   return idx
+}
+
+export function buildIndex(doc: Y.Doc, settledOnly = false): Index {
+  if ((doc as { _transaction?: unknown })._transaction != null) {
+    return computeIndex(doc, settledOnly)
+  }
+  let entry = indexCache.get(doc)
+  if (!entry) {
+    entry = {}
+    indexCache.set(doc, entry)
+    changes(doc).observeDeep(() => {
+      entry!.all = undefined
+      entry!.settled = undefined
+    })
+  }
+  const hit = settledOnly ? entry.settled : entry.all
+  if (hit) return hit
+  const built = computeIndex(doc, settledOnly)
+  if (settledOnly) entry.settled = built
+  else entry.all = built
+  return built
 }
 
 export interface Classified {
@@ -154,11 +217,40 @@ export function viewBlock(doc: Y.Doc, el: Y.XmlElement, idx = buildIndex(doc)): 
 const inRevised = (c: Classified): boolean => !c.removed && c.del.length === 0
 const inOriginal = (c: Classified): boolean => !c.removed && c.ins.length === 0
 
+function projectText(text: Y.Text, idx: Index, keep: (c: Classified) => boolean): string {
+  let out = ''
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let item: any = (text as any)._start
+  if (!idx.hasEntries) {
+    while (item) {
+      if (!item.deleted && typeof item.content?.str === 'string') out += item.content.str
+      item = item.right
+    }
+    return out
+  }
+  while (item) {
+    if (!item.deleted && typeof item.content?.str === 'string') {
+      const s: string = item.content.str
+      const client: number = item.id.client
+      const clock: number = item.id.clock
+      if (!rangesOverlap(idx.clientRanges, client, clock, s.length)) {
+        out += s
+      } else {
+        for (let i = 0; i < s.length; i++) {
+          if (keep(classify(idx, { client, clock: clock + i }))) out += s[i]!
+        }
+      }
+    }
+    item = item.right
+  }
+  return out
+}
+
 export const revisedText = (doc: Y.Doc, text: Y.Text, idx = buildIndex(doc)): string =>
-  viewText(doc, text, idx).filter(inRevised).map((c) => c.ch).join('')
+  projectText(text, idx, inRevised)
 
 export const originalText = (doc: Y.Doc, text: Y.Text, idx = buildIndex(doc)): string =>
-  viewText(doc, text, idx).filter(inOriginal).map((c) => c.ch).join('')
+  projectText(text, idx, inOriginal)
 
 export interface BlockProjection {
   blockId: string
@@ -197,12 +289,15 @@ export interface PendingChange {
  * items are all gone does not appear, so the list never needs repairing.
  */
 export function listChanges(doc: Y.Doc): PendingChange[] {
+  const recs = changes(doc)
+  if (recs.size === 0) return []
   const idx = buildIndex(doc)
+  if (!idx.hasPending) return []
   const found = new Map<string, PendingChange>()
   const get = (id: string): PendingChange => {
     let c = found.get(id)
     if (!c) {
-      const rec = changes(doc).get(id)!
+      const rec = recs.get(id)!
       c = {
         id,
         author: rec.get('author') as string,
@@ -217,17 +312,33 @@ export function listChanges(doc: Y.Doc): PendingChange[] {
     }
     return c
   }
-  for (const el of blocks(doc)) {
+  forEachBlock(doc, (el) => {
     const b = classify(idx, elementId(el))
-    if (b.removed) continue
+    if (b.removed) return
     for (const id of b.ins) get(id).insertedBlocks.push(blockIdOf(el))
     for (const id of b.del) get(id).deletedBlocks.push(blockIdOf(el))
-    for (const c of viewBlock(doc, el, idx)) {
-      if (c.removed) continue
-      for (const id of c.ins) get(id).inserted += c.ch
-      for (const id of c.del) get(id).deleted += c.ch
-    }
-  }
+    forEachBlockText(el, (text) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let item: any = (text as any)._start
+      while (item) {
+        if (!item.deleted && typeof item.content?.str === 'string') {
+          const client: number = item.id.client
+          const clock: number = item.id.clock
+          const s: string = item.content.str
+          if (rangesOverlap(idx.clientRanges, client, clock, s.length)) {
+            for (let i = 0; i < s.length; i++) {
+              const c = classify(idx, { client, clock: clock + i })
+              if (c.removed) continue
+              const ch = s[i]!
+              for (const id of c.ins) get(id).inserted += ch
+              for (const id of c.del) get(id).deleted += ch
+            }
+          }
+        }
+        item = item.right
+      }
+    })
+  })
   return [...found.values()]
 }
 
@@ -575,9 +686,24 @@ export interface RichBlock {
 
 export type Projection = 'revised' | 'original' | 'physical'
 
+function sameAttrs(a: Record<string, unknown> | undefined, b: Record<string, unknown> | undefined): boolean {
+  if (a === b) return true
+  if (!a && !b) return true
+  return JSON.stringify(a ?? {}) === JSON.stringify(b ?? {})
+}
+
 function projectDelta(doc: Y.Doc, el: Y.XmlElement, idx: Index, keep: (c: Classified) => boolean): RichBlock['delta'] {
   const delta: RichBlock['delta'] = []
-  for (const t of blockTexts(el)) {
+  forEachBlockText(el, (t) => {
+    if (!idx.hasEntries) {
+      for (const op of t.toDelta() as { insert: unknown; attributes?: Record<string, unknown> }[]) {
+        if (typeof op.insert !== 'string' || !op.insert) continue
+        const last = delta[delta.length - 1]
+        if (last && sameAttrs(last.attributes, op.attributes)) last.insert += op.insert
+        else delta.push(op.attributes ? { insert: op.insert, attributes: op.attributes } : { insert: op.insert })
+      }
+      return
+    }
     const view = viewText(doc, t, idx)
     let i = 0
     for (const op of t.toDelta() as { insert: unknown; attributes?: Record<string, unknown> }[]) {
@@ -591,11 +717,67 @@ function projectDelta(doc: Y.Doc, el: Y.XmlElement, idx: Index, keep: (c: Classi
       }
       if (!run) continue
       const last = delta[delta.length - 1]
-      if (last && JSON.stringify(last.attributes ?? {}) === JSON.stringify(op.attributes ?? {})) last.insert += run
+      if (last && sameAttrs(last.attributes, op.attributes)) last.insert += run
       else delta.push(op.attributes ? { insert: run, attributes: op.attributes } : { insert: run })
     }
-  }
+  })
   return delta
+}
+
+export interface HeadingProjection {
+  blockId: string
+  level: number
+  text: string
+}
+
+/** Revised headings without projecting non-heading blocks or formatting deltas. */
+export function revisedHeadings(doc: Y.Doc): HeadingProjection[] {
+  let idx: Index | undefined
+  const out: HeadingProjection[] = []
+  forEachBlock(doc, (el) => {
+    if (el.nodeName !== 'heading') return
+    idx ??= buildIndex(doc)
+    if (idx.hasEntries && !inRevised(classify(idx, elementId(el)))) return
+    let text = ''
+    forEachBlockText(el, (t) => {
+      text += projectText(t, idx!, inRevised)
+    })
+    out.push({
+      blockId: blockIdOf(el),
+      level: Number(el.getAttribute('level')) || 1,
+      text,
+    })
+  })
+  return out
+}
+
+function hasFootnoteFormat(text: Y.Text): boolean {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let item: any = (text as any)._start
+  while (item) {
+    if (!item.deleted && item.content instanceof Y.ContentFormat && item.content.key === 'footnote' && item.content.value != null) {
+      return true
+    }
+    item = item.right
+  }
+  return false
+}
+
+/** Revised footnotes without projecting blocks that carry no footnote format. */
+export function revisedFootnotes(doc: Y.Doc): FootnoteInfo[] {
+  let idx: Index | undefined
+  const withNotes: FootnoteBlockLike[] = []
+  forEachBlock(doc, (el) => {
+    let hasNote = false
+    forEachBlockText(el, (t) => {
+      if (!hasNote && hasFootnoteFormat(t)) hasNote = true
+    })
+    if (!hasNote) return
+    idx ??= buildIndex(doc)
+    if (idx.hasEntries && !inRevised(classify(idx, elementId(el)))) return
+    withNotes.push({ delta: projectDelta(doc, el, idx, inRevised) })
+  })
+  return withNotes.length ? footnotesOf(withNotes) : []
 }
 
 const inPhysical = (c: Classified): boolean => !c.removed

@@ -1,14 +1,16 @@
 import {
   addToChange,
+  buildCommentIndex,
   buildIndex,
   changes,
   classify,
-  commentIndex,
   comments,
   extendCommentAnchor,
   content,
   elementId,
+  idKey,
   newChangeId,
+  rangesOverlap,
   rawChars,
   type CharId,
   type Classified,
@@ -83,14 +85,87 @@ export function walk(frag: Y.XmlFragment, pm: PMNode): { chars: CharAt[]; els: E
   return { chars, els }
 }
 
+/**
+ * Walk only the Yjs / ProseMirror subtrees overlapping [from, to).
+ */
+export function walkRange(frag: Y.XmlFragment, pm: PMNode, from: number, to: number): CharAt[] {
+  const chars: CharAt[] = []
+  if (from >= to) return chars
+  const visit = (y: Y.XmlFragment | Y.XmlElement, node: PMNode, start: number): void => {
+    if (node.inlineContent) {
+      if (start + node.content.size <= from || start >= to) return
+      let off = 0
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let item: any = (y as any)._start
+      while (item) {
+        if (!item.deleted) {
+          const child = item.content?.type
+          if (child instanceof Y.XmlText) {
+            const len = child.length
+            if (start + off + len > from && start + off < to) {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              let tItem: any = (child as any)._start
+              let tOff = 0
+              while (tItem) {
+                if (!tItem.deleted && typeof tItem.content?.str === 'string') {
+                  const s: string = tItem.content.str
+                  const itemStart = start + off + tOff
+                  const itemEnd = itemStart + s.length
+                  if (itemEnd > from && itemStart < to) {
+                    const lo = Math.max(0, from - itemStart)
+                    const hi = Math.min(s.length, to - itemStart)
+                    for (let j = lo; j < hi; j++) {
+                      chars.push({
+                        ch: s[j]!,
+                        client: tItem.id.client,
+                        clock: tItem.id.clock + j,
+                        pos: itemStart + j,
+                      })
+                    }
+                  }
+                  tOff += s.length
+                }
+                tItem = tItem.right
+              }
+            }
+            off += len
+          } else {
+            off += 1 // inline leaf
+          }
+        }
+        item = item.right
+      }
+      return
+    }
+    let pos = start
+    let i = 0
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let item: any = (y as any)._start
+    while (item && i < node.childCount) {
+      if (!item.deleted && item.content?.type instanceof Y.XmlElement) {
+        const n = node.child(i++)
+        const end = pos + n.nodeSize
+        if (end > from && pos < to) visit(item.content.type, n, pos + 1)
+        pos = end
+        if (pos >= to) break
+      }
+      item = item.right
+    }
+  }
+  visit(frag, pm, 0)
+  return chars
+}
+
 const key = new PluginKey<DecorationSet>('tracked')
 const same = (a: CharId, b: CharId): boolean => a.client === b.client && a.clock === b.clock
 
 function decorate(ydoc: Y.Doc, pm: PMNode): DecorationSet {
   const idx = buildIndex(ydoc)
-  const { chars, els } = walk(content(ydoc), pm)
+  const cidx = buildCommentIndex(ydoc)
+  if (!idx.hasEntries && cidx.map.size === 0) return DecorationSet.empty
   const decos: Decoration[] = []
-  const authorOf = (id: string): string => String(changes(ydoc).get(id)?.get('author') ?? '')
+  const recs = changes(ydoc)
+  const authorOf = (id: string): string => String(recs.get(id)?.get('author') ?? '')
 
   const look = (c: Classified): { cls: string; change: string } | null => {
     if (c.removed) return { cls: 'tc-hidden', change: '' }
@@ -100,7 +175,6 @@ function decorate(ydoc: Y.Doc, pm: PMNode): DecorationSet {
     return null
   }
 
-  // Merge neighbouring characters with the same look into one span.
   let run: { from: number; to: number; cls: string; change: string } | null = null
   const flush = (): void => {
     if (!run) return
@@ -113,41 +187,103 @@ function decorate(ydoc: Y.Doc, pm: PMNode): DecorationSet {
     )
     run = null
   }
-  for (const c of chars) {
-    const l = look(classify(idx, c))
-    if (run && l && run.to === c.pos && run.cls === l.cls && run.change === l.change) {
-      run.to++
-      continue
-    }
-    flush()
-    if (l) run = { from: c.pos, to: c.pos + 1, ...l }
-  }
-  flush()
 
-  for (const e of els) {
-    const c = classify(idx, e)
-    const cls = c.removed ? 'tc-block-hidden' : c.del.length ? 'tc-block-del' : c.ins.length ? 'tc-block-ins' : ''
-    if (cls) decos.push(Decoration.node(e.pos, e.pos + e.size, { class: cls }))
+  let cr: { from: number; to: number; ids: string } | null = null
+  const done = (): void => {
+    if (cr) decos.push(Decoration.inline(cr.from, cr.to, { class: 'cm', 'data-comment': cr.ids }))
+    cr = null
   }
-  // Text that open comments are anchored to.
-  const cidx = commentIndex(ydoc)
-  if (cidx.size) {
-    let cr: { from: number; to: number; ids: string } | null = null
-    const done = (): void => {
-      if (cr) decos.push(Decoration.inline(cr.from, cr.to, { class: 'cm', 'data-comment': cr.ids }))
-      cr = null
-    }
-    for (const c of chars) {
-      const ids = cidx.get(`${c.client}:${c.clock}`)?.join(' ')
-      if (cr && ids === cr.ids && cr.to === c.pos) cr.to++
-      else {
-        done()
-        if (ids) cr = { from: c.pos, to: c.pos + 1, ids }
+
+  const hasChanges = idx.hasEntries
+  const hasComments = cidx.map.size > 0
+
+  const visit = (y: Y.XmlFragment | Y.XmlElement, node: PMNode, start: number): void => {
+    if (node.inlineContent) {
+      let off = 0
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let item: any = (y as any)._start
+      while (item) {
+        if (!item.deleted) {
+          const child = item.content?.type
+          if (child instanceof Y.XmlText) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            let tItem: any = (child as any)._start
+            let tOff = 0
+            while (tItem) {
+              if (!tItem.deleted && typeof tItem.content?.str === 'string') {
+                const s: string = tItem.content.str
+                const client: number = tItem.id.client
+                const clock: number = tItem.id.clock
+                const hitChange = hasChanges && rangesOverlap(idx.clientRanges, client, clock, s.length)
+                const hitComment = hasComments && rangesOverlap(cidx.ranges, client, clock, s.length)
+                if (!hitChange && !hitComment) {
+                  flush()
+                  done()
+                } else {
+                  if (!hitChange) flush()
+                  if (!hitComment) done()
+                  const base = start + off + tOff
+                  for (let j = 0; j < s.length; j++) {
+                    const cPos = base + j
+                    if (hitChange) {
+                      const l = look(classify(idx, { client, clock: clock + j }))
+                      if (run && l && run.to === cPos && run.cls === l.cls && run.change === l.change) {
+                        run.to++
+                      } else {
+                        flush()
+                        if (l) run = { from: cPos, to: cPos + 1, ...l }
+                      }
+                    }
+                    if (hitComment) {
+                      const ids = cidx.map.get(idKey(client, clock + j))?.join(' ')
+                      if (cr && ids === cr.ids && cr.to === cPos) cr.to++
+                      else {
+                        done()
+                        if (ids) cr = { from: cPos, to: cPos + 1, ids }
+                      }
+                    }
+                  }
+                }
+                tOff += s.length
+              }
+              tItem = tItem.right
+            }
+            off += child.length
+          } else {
+            off += 1 // inline leaf
+          }
+        }
+        item = item.right
       }
+      return
     }
-    done()
+    let pos = start
+    let i = 0
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let item: any = (y as any)._start
+    while (item && i < node.childCount) {
+      if (!item.deleted && item.content?.type instanceof Y.XmlElement) {
+        const childEl = item.content.type
+        const n = node.child(i++)
+        if (hasChanges) {
+          const id = elementId(childEl)
+          if (rangesOverlap(idx.clientRanges, id.client, id.clock, 1)) {
+            const c = classify(idx, id)
+            const cls = c.removed ? 'tc-block-hidden' : c.del.length ? 'tc-block-del' : c.ins.length ? 'tc-block-ins' : ''
+            if (cls) decos.push(Decoration.node(pos, pos + n.nodeSize, { class: cls }))
+          }
+        }
+        visit(childEl, n, pos + 1)
+        pos += n.nodeSize
+      }
+      item = item.right
+    }
   }
-  return DecorationSet.create(pm, decos)
+
+  visit(content(ydoc), pm, 0)
+  flush()
+  done()
+  return decos.length ? DecorationSet.create(pm, decos) : DecorationSet.empty
 }
 
 /**
@@ -179,7 +315,7 @@ export function hiddenRanges(state: EditorState, from: number, to: number): Arra
 
 /** The Yjs identity of the text between two editor positions, for anchoring a comment. */
 export function anchorBetween(ydoc: Y.Doc, pm: PMNode, from: number, to: number): { ids: CharId[]; quote: string; blockId: string | null } {
-  const picked = walk(content(ydoc), pm).chars.filter((c) => c.pos >= from && c.pos < to)
+  const picked = walkRange(content(ydoc), pm, from, to)
   const $from = pm.resolve(from)
   return {
     ids: picked.map(({ client, clock }) => ({ client, clock })),
@@ -208,9 +344,13 @@ export const Tracked = Extension.create<TrackedOptions>({
     const frag = content(ydoc)
     const queue: Followup[] = []
     let view: EditorView | null = null
+    let refreshQueued = false
 
     const refresh = (): void => {
+      if (refreshQueued) return
+      refreshQueued = true
       queueMicrotask(() => {
+        refreshQueued = false
         if (view && !view.isDestroyed) view.dispatch(view.state.tr.setMeta(key, { refresh: true }))
       })
     }
@@ -220,10 +360,23 @@ export const Tracked = Extension.create<TrackedOptions>({
       if (!view) return
       const me = user()
       const idx = buildIndex(ydoc)
-      const { chars } = walk(frag, view.state.doc)
+      let minPos = Infinity
+      let maxPos = -Infinity
+      for (const c of f.carry) {
+        if (c.pos < minPos) minPos = c.pos
+        if (c.pos + 1 > maxPos) maxPos = c.pos + 1
+      }
+      for (const r of f.inserted) {
+        if (r.from - 1 < minPos) minPos = r.from - 1
+        if (r.to + 1 > maxPos) maxPos = r.to + 1
+      }
+      if (minPos >= maxPos) return
+      const docSize = view.state.doc.content.size
+      const chars = walkRange(frag, view.state.doc, Math.max(0, minPos), Math.min(docSize, maxPos))
       const at = new Map(chars.map((c) => [c.pos, c]))
       const recs = changes(ydoc)
       const metaOf = (id: string) => ({ author: String(recs.get(id)?.get('author') ?? me.author) })
+      let mutated = false
 
       // 1. Text that moved (paragraph split or join) got new ids. Re-attach its changes.
       const carried = new Set<number>()
@@ -242,6 +395,7 @@ export const Tracked = Extension.create<TrackedOptions>({
       for (const [k, ids] of add) {
         const [side, id] = k.split(':') as ['ins' | 'del', string]
         addToChange(ydoc, id, side, ids, metaOf(id))
+        mutated = true
       }
       const anchors = new Map<string, CharId[]>()
       for (const c of f.carry) {
@@ -249,7 +403,10 @@ export const Tracked = Extension.create<TrackedOptions>({
         if (!now || now.ch !== c.ch || same(now, c.old)) continue
         for (const id of c.comments) anchors.set(id, [...(anchors.get(id) ?? []), now])
       }
-      for (const [id, ids] of anchors) extendCommentAnchor(ydoc, id, ids)
+      for (const [id, ids] of anchors) {
+        extendCommentAnchor(ydoc, id, ids)
+        mutated = true
+      }
 
       // 2. Record what was typed.
       const mine = (c: CharAt | undefined): string | undefined => {
@@ -276,8 +433,13 @@ export const Tracked = Extension.create<TrackedOptions>({
           continue
         }
         addToChange(ydoc, join ?? newChangeId(), 'ins', fresh, join ? metaOf(join) : { author: me.author })
+        mutated = true
       }
-      refresh()
+      const currentSet = key.getState(view.state)
+      const touchesDeco = !!currentSet && currentSet !== DecorationSet.empty && f.inserted.some(
+        (r) => currentSet.find(Math.max(0, r.from - 1), Math.min(docSize, r.to + 1)).length > 0,
+      )
+      if (mutated || touchesDeco) refresh()
     }
 
     /**
@@ -291,8 +453,10 @@ export const Tracked = Extension.create<TrackedOptions>({
       const { from, to, slice } = step
       const me = user()
       const idx = buildIndex(ydoc)
-      const all = walk(frag, state.doc).chars
-      const range = all.filter((c) => c.pos >= from && c.pos < to)
+      if (!me.tracking && !idx.hasEntries) return null
+      const docSize = state.doc.content.size
+      const around = walkRange(frag, state.doc, Math.max(0, from - 1), Math.min(docSize, to + 1))
+      const range = around.filter((c) => c.pos >= from && c.pos < to)
       const recs = changes(ydoc)
       const ownInsert = (c: Classified): boolean =>
         c.ins.some((id) => recs.get(id)?.get('author') === me.author)
@@ -308,7 +472,7 @@ export const Tracked = Extension.create<TrackedOptions>({
       }
       if (suggest.length === 0 && untouchable === 0) return null
 
-      const at = new Map(all.map((c) => [c.pos, c]))
+      const at = new Map(around.map((c) => [c.pos, c]))
       const mine = (c: CharAt | undefined): string | undefined => {
         if (!c) return undefined
         const cl = classify(idx, c)
@@ -355,7 +519,8 @@ export const Tracked = Extension.create<TrackedOptions>({
 
           // A local edit. Yjs still matches the old document here.
           const idx = buildIndex(ydoc)
-          const cidx = commentIndex(ydoc)
+          const cidx = buildCommentIndex(ydoc)
+          const me = user()
           const f: Followup = { carry: [], inserted: [] }
           // A block move is "delete here, insert the same content there". The
           // position map calls that text deleted; follow it to where it went.
@@ -371,17 +536,47 @@ export const Tracked = Extension.create<TrackedOptions>({
               move = { from: delFrom, to: delFrom + a.slice.size, target: tr.mapping.maps[1]!.map(a.from, -1) }
             }
           }
-          for (const c of walk(frag, oldState.doc).chars) {
-            const cl = classify(idx, c)
-            const cm = cidx.get(`${c.client}:${c.clock}`) ?? []
-            if (cl.ins.length === 0 && cl.del.length === 0 && cm.length === 0) continue
-            const entry = { ch: c.ch, old: c, ins: cl.ins, del: cl.del, comments: cm }
-            if (move && c.pos >= move.from && c.pos < move.to) {
-              f.carry.push({ ...entry, pos: move.target + (c.pos - move.from) })
-              continue
+          if (idx.hasPending || cidx.map.size > 0) {
+            // Only blocks touched by this transaction (or moved) can get new Yjs item ids.
+            const oldSize = oldState.doc.content.size
+            const spans: [number, number][] = []
+            const pushBlockSpan = (a: number, b: number): void => {
+              const $a = oldState.doc.resolve(Math.max(0, Math.min(a, oldSize)))
+              const $b = oldState.doc.resolve(Math.max(0, Math.min(b, oldSize)))
+              const start = $a.depth >= 1 ? $a.before(1) : Math.max(0, a)
+              const end = $b.depth >= 1 ? $b.after(1) : Math.min(oldSize, b)
+              if (end > start) spans.push([start, end])
             }
-            const m = tr.mapping.mapResult(c.pos, 1)
-            if (!m.deleted) f.carry.push({ ...entry, pos: m.pos })
+            if (move) pushBlockSpan(move.from, move.to)
+            tr.mapping.maps.forEach((map, i) => {
+              const prev = tr.mapping.slice(0, i).invert()
+              map.forEach((oldStart, oldEnd) => {
+                const a = prev.map(oldStart, -1)
+                const b = prev.map(oldEnd, 1)
+                pushBlockSpan(Math.min(a, b), Math.max(a, b))
+              })
+            })
+            spans.sort((a, b) => a[0] - b[0])
+            const merged: [number, number][] = []
+            for (const [s, e] of spans) {
+              const last = merged[merged.length - 1]
+              if (last && s <= last[1]) last[1] = Math.max(last[1], e)
+              else merged.push([s, e])
+            }
+            for (const [s, e] of merged) {
+              for (const c of walkRange(frag, oldState.doc, s, e)) {
+                const cl = idx.hasPending ? classify(idx, c) : { removed: false, ins: [], del: [] }
+                const cm = cidx.map.size ? (cidx.map.get(idKey(c.client, c.clock)) ?? []) : []
+                if (cl.ins.length === 0 && cl.del.length === 0 && cm.length === 0) continue
+                const entry = { ch: c.ch, old: c, ins: cl.ins, del: cl.del, comments: cm }
+                if (move && c.pos >= move.from && c.pos < move.to) {
+                  f.carry.push({ ...entry, pos: move.target + (c.pos - move.from) })
+                  continue
+                }
+                const m = tr.mapping.mapResult(c.pos, 1)
+                if (!m.deleted) f.carry.push({ ...entry, pos: m.pos })
+              }
+            }
           }
           tr.mapping.maps.forEach((map, i) => {
             const rest = tr.mapping.slice(i + 1)
@@ -391,8 +586,17 @@ export const Tracked = Extension.create<TrackedOptions>({
           })
           // Moved text is not new text, even with tracking on.
           if (move) f.inserted = []
-          queue.push(f)
-          return set.map(tr.mapping, tr.doc)
+          const mapped = set === DecorationSet.empty ? set : set.map(tr.mapping, tr.doc)
+          const needsSettle = f.carry.length > 0 || (f.inserted.length > 0 && (me.tracking || idx.hasPendingIns))
+          if (needsSettle) {
+            queue.push(f)
+          } else if (mapped !== DecorationSet.empty && f.inserted.length > 0) {
+            const newSize = newState.doc.content.size
+            if (f.inserted.some((r) => mapped.find(Math.max(0, r.from - 1), Math.min(newSize, r.to + 1)).length > 0)) {
+              refresh()
+            }
+          }
+          return mapped
         },
       },
       props: {

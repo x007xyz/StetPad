@@ -1,6 +1,6 @@
 import * as Y from 'yjs'
-import { buildIndex, viewBlock, type Classified } from './changes'
-import { blockIdOf, blocks, findBlock, idKey, type CharId } from './doc'
+import { buildIndex, classify, viewBlock, type Classified } from './changes'
+import { blockIdOf, content, findBlock, findStoreItem, idKey, mergeClientRanges, type CharId, type ClientRanges } from './doc'
 
 /**
  * Comments. A comment is anchored to the item ids of the text it was made on,
@@ -94,32 +94,115 @@ export const deleteComment = (doc: Y.Doc, id: string): void => {
   comments(doc).delete(id)
 }
 
-/** Ids that comments are anchored to: `client:clock` -> comment ids. Open only by default. */
-export function commentIndex(doc: Y.Doc, includeResolved = false): Map<string, string[]> {
-  const out = new Map<string, string[]>()
-  comments(doc).forEach((c, id) => {
+export interface CommentIndex {
+  map: Map<string, string[]>
+  ranges: ClientRanges
+}
+
+const commentIndexCache = new WeakMap<Y.Doc, { open?: CommentIndex; all?: CommentIndex }>()
+
+function computeCommentIndex(doc: Y.Doc, includeResolved: boolean): CommentIndex {
+  const all = comments(doc)
+  const map = new Map<string, string[]>()
+  if (all.size === 0) return { map, ranges: new Map() }
+  const rawRanges = new Map<number, [number, number][]>()
+  all.forEach((c, id) => {
     if (!includeResolved && c.get('resolved')) return
     for (const [client, clock, len] of (c.get('anchor') as Y.Array<Range>).toArray()) {
+      if (len <= 0) continue
+      let pairs = rawRanges.get(client)
+      if (!pairs) {
+        pairs = []
+        rawRanges.set(client, pairs)
+      }
+      pairs.push([clock, clock + len])
       for (let i = 0; i < len; i++) {
         const k = idKey(client, clock + i)
-        out.set(k, [...(out.get(k) ?? []), id])
+        const list = map.get(k)
+        if (list) list.push(id)
+        else map.set(k, [id])
       }
     }
   })
-  return out
+  return { map, ranges: mergeClientRanges(rawRanges) }
+}
+
+/** Ids that comments are anchored to, plus per-client intervals for fast item skipping. */
+export function buildCommentIndex(doc: Y.Doc, includeResolved = false): CommentIndex {
+  if ((doc as { _transaction?: unknown })._transaction != null) {
+    return computeCommentIndex(doc, includeResolved)
+  }
+  let entry = commentIndexCache.get(doc)
+  if (!entry) {
+    entry = {}
+    commentIndexCache.set(doc, entry)
+    comments(doc).observeDeep(() => {
+      entry!.open = undefined
+      entry!.all = undefined
+    })
+  }
+  const hit = includeResolved ? entry.all : entry.open
+  if (hit) return hit
+  const built = computeCommentIndex(doc, includeResolved)
+  if (includeResolved) entry.all = built
+  else entry.open = built
+  return built
+}
+
+/** Ids that comments are anchored to: `client:clock` -> comment ids. Open only by default. */
+export function commentIndex(doc: Y.Doc, includeResolved = false): Map<string, string[]> {
+  return buildCommentIndex(doc, includeResolved).map
 }
 
 export function listComments(doc: Y.Doc): CommentView[] {
+  const all = comments(doc)
+  if (all.size === 0) return []
   const idx = buildIndex(doc)
-  const alive = new Map<string, string>() // id key -> block id
-  for (const el of blocks(doc)) {
-    for (const c of viewBlock(doc, el, idx)) if (!c.removed) alive.set(idKey(c.client, c.clock), blockIdOf(el))
+  const frag = content(doc)
+
+  const blockOfItem = (item: Y.Item): string | null => {
+    if (item.deleted || typeof (item.content as { str?: unknown })?.str !== 'string') return null
+    const text = item.parent
+    if (!(text instanceof Y.XmlText)) return null
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const textItem = (text as any)._item
+    if (!textItem || textItem.deleted) return null
+    const el = textItem.parent
+    if (!(el instanceof Y.XmlElement)) return null
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const elItem = (el as any)._item
+    if (!elItem || elItem.deleted || elItem.parent !== frag) return null
+    return blockIdOf(el)
   }
+
   const out: CommentView[] = []
-  comments(doc).forEach((c, id) => {
+  all.forEach((c, id) => {
     let blockId: string | null = null
     for (const [client, clock, len] of (c.get('anchor') as Y.Array<Range>).toArray()) {
-      for (let i = 0; i < len && !blockId; i++) blockId = alive.get(idKey(client, clock + i)) ?? null
+      for (let i = 0; i < len && !blockId; ) {
+        const curClock = clock + i
+        const item = findStoreItem(doc.store, client, curClock)
+        if (!item) {
+          i++
+          continue
+        }
+        const span = Math.min(len - i, item.id.clock + item.length - curClock)
+        const bid = blockOfItem(item)
+        if (bid !== null) {
+          if (!idx.hasEntries) {
+            blockId = bid
+          } else {
+            for (let j = 0; j < span; j++) {
+              if (!classify(idx, { client, clock: curClock + j }).removed) {
+                blockId = bid
+                break
+              }
+            }
+          }
+        }
+        i += Math.max(1, span)
+      }
+      if (blockId) break
     }
     out.push({
       id,

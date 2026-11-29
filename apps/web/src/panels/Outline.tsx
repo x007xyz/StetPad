@@ -1,4 +1,4 @@
-import { projectBlocks } from '@stetpad/crdt'
+import { revisedHeadings } from '@stetpad/crdt'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 import { cn } from '../lib/utils'
@@ -27,18 +27,29 @@ export function activeOutlineId(elements: readonly OutlineElement[], top: number
   return fallback
 }
 
+function sameOutline(a: readonly OutlineItem[], b: readonly OutlineItem[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.id !== b[i]!.id || a[i]!.text !== b[i]!.text || a[i]!.level !== b[i]!.level) return false
+  }
+  return true
+}
+
 /**
  * Heading list of the revised text (h1–h3, non-empty), plus the id of the heading
  * currently at the top of the `main.page` scroll area.
  */
 export function useOutline(ydoc: Y.Doc, tick: number): { items: OutlineItem[]; active: string } {
-  const items = useMemo<OutlineItem[]>(
-    () => projectBlocks(ydoc, 'revised')
-      .filter((b) => b.type === 'heading' && b.text.trim())
-      .map((b) => ({ id: b.blockId, text: b.text, level: Math.min(3, Math.max(1, Number(b.attrs.level) || 1)) as 1 | 2 | 3 })),
+  const prevItems = useRef<OutlineItem[]>([])
+  const items = useMemo<OutlineItem[]>(() => {
+    const next = revisedHeadings(ydoc)
+      .filter((b) => b.text.trim())
+      .map((b) => ({ id: b.blockId, text: b.text, level: Math.min(3, Math.max(1, b.level)) as 1 | 2 | 3 }))
+    if (sameOutline(prevItems.current, next)) return prevItems.current
+    prevItems.current = next
+    return next
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ydoc, tick],
-  )
+  }, [ydoc, tick])
   const [active, setActive] = useState('')
 
   // Highlight the last heading that has scrolled past the top of the page.

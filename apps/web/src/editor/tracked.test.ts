@@ -1,0 +1,114 @@
+// @vitest-environment happy-dom
+import { Editor } from '@tiptap/core'
+import { afterEach, describe, expect, it } from 'vitest'
+import * as Y from 'yjs'
+import { addComment, blockText, content, insertBlock, listChanges, listComments, rawChars, trackedInsert } from '@stetpad/crdt'
+import { editorExtensions } from './extensions'
+import { walk, walkRange } from './tracked'
+
+let editor: Editor | undefined
+afterEach(() => {
+  editor?.destroy()
+  editor = undefined
+})
+
+const flush = () => new Promise((r) => setTimeout(r, 0))
+
+describe('tracked editor range walks and typing behavior', () => {
+  it('walkRange matches full walk sliced to [from, to] across mixed blocks', () => {
+    const ydoc = new Y.Doc()
+    insertBlock(ydoc, 0, 'h1', 'Heading one', 'heading', { level: 1 })
+    const p1 = insertBlock(ydoc, 1, 'p1', 'First paragraph text')
+    blockText(p1).insert(6, 'bold ', { bold: {} })
+    insertBlock(ydoc, 2, 'd1', '', 'divider')
+    insertBlock(ydoc, 3, 'p2', 'Second paragraph')
+    insertBlock(ydoc, 4, 'p3', 'Third paragraph with more words')
+
+    editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions({ ydoc, docId: 'test', user: () => ({ author: 'Me', tracking: false }), placeholder: '' }),
+    })
+
+    const frag = content(ydoc)
+    const pm = editor.state.doc
+    const full = walk(frag, pm).chars
+    const size = pm.content.size
+
+    const ranges: [number, number][] = [
+      [0, 0],
+      [0, 5],
+      [1, 12],
+      [10, 35],
+      [25, 55],
+      [size - 10, size],
+      [0, size],
+    ]
+    for (const [from, to] of ranges) {
+      const expected = full.filter((c) => c.pos >= from && c.pos < to)
+      expect(walkRange(frag, pm, from, to)).toEqual(expected)
+    }
+    ydoc.destroy()
+  })
+
+  it('preserves tracked insertions, deletions, and comment highlights while typing', async () => {
+    const ydoc = new Y.Doc()
+    const p1 = insertBlock(ydoc, 0, 'p1', 'Hello world')
+    const p2 = insertBlock(ydoc, 1, 'p2', 'Second line')
+    trackedInsert(ydoc, blockText(p1), 5, ' AI', { author: 'AI' })
+    const chars = rawChars(blockText(p2)).slice(0, 6)
+    addComment(ydoc, { ids: chars, quote: 'Second', blockId: 'p2' }, 'Me', 'Note')
+
+    let tracking = false
+    editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions({
+        ydoc,
+        docId: 'test',
+        user: () => ({ author: 'Me', tracking }),
+        placeholder: '',
+      }),
+    })
+
+    // Type in paragraph 2 with tracking off — existing AI change and comment stay intact.
+    const p2End = editor.state.doc.content.size - 1
+    editor.commands.insertContentAt(p2End, '!')
+    await flush()
+    expect(listChanges(ydoc)).toHaveLength(1)
+    expect(listChanges(ydoc)[0]!.inserted).toBe(' AI')
+    expect(listComments(ydoc)[0]!.orphaned).toBe(false)
+
+    // Enable tracking, insert and delete text.
+    tracking = true
+    editor.commands.insertContentAt(p2End + 1, ' tracked')
+    await flush()
+    expect(listChanges(ydoc).some((c) => c.author === 'Me' && c.inserted.includes('tracked'))).toBe(true)
+
+    ydoc.destroy()
+  })
+
+  it('keeps footnote widgets and inline math working when editing outside and inside them', () => {
+    const ydoc = new Y.Doc()
+    insertBlock(ydoc, 0, 'p0', 'Plain paragraph')
+    const p1 = insertBlock(ydoc, 1, 'p1', 'Has note and math')
+    blockText(p1).format(4, 4, { footnote: { id: 'fn-1', note: 'My footnote' } })
+    blockText(p1).insert(17, ' x^2', { math: true })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    editor = new Editor({
+      element: host,
+      extensions: editorExtensions({ ydoc, docId: 'test', user: () => ({ author: 'Me', tracking: false }), placeholder: '' }),
+    })
+
+    expect(host.querySelectorAll('.fn-num').length).toBe(1)
+    expect(host.querySelectorAll('.math-view').length).toBe(1)
+
+    // Typing in plain paragraph 0 must keep footnote widget and math widget intact.
+    editor.commands.insertContentAt(1, 'Edited ')
+    expect(host.querySelectorAll('.fn-num').length).toBe(1)
+    expect(host.querySelectorAll('.math-view').length).toBe(1)
+
+    host.remove()
+    ydoc.destroy()
+  })
+})

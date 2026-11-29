@@ -40,6 +40,7 @@ export function fmtDate(t: number): string {
 const EXACT: Record<string, string> = {
   '新建文档失败，请重试。': 'Failed to create the document. Please try again.',
   '标题保存失败，请重试。': 'Failed to save the title. Please try again.',
+  '文档导出失败，请重试。': 'Failed to export the document. Please try again.',
   '文件夹名称保存失败，请重试。': 'Failed to save the folder name. Please try again.',
   '新建文件夹失败，请重试。': 'Failed to create the folder. Please try again.',
   '删除文件夹失败，请重试。': 'Failed to delete the folder. Please try again.',

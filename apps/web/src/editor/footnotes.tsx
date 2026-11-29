@@ -17,7 +17,7 @@ import { isImeComposing } from '../lib/keyboard'
 
 export interface FootnoteOptions {
   /** A number was hovered or activated; keyboard activation supplies the focus return target. */
-  onOpen: (id: string, rect: DOMRect, pinned: boolean, keyboardTrigger?: HTMLElement) => void
+  onOpen?: (id: string, rect: DOMRect, pinned: boolean, keyboardTrigger?: HTMLElement) => void
   /** The pointer left a number. */
   onLeave: () => void
   /** Mod-Alt-f: open the note input for the current selection. */
@@ -28,7 +28,7 @@ export const Footnote = Mark.create<FootnoteOptions>({
   name: 'footnote',
   inclusive: false,
   addOptions() {
-    return { onOpen: () => {}, onLeave: () => {}, onShortcut: () => {} }
+    return { onLeave: () => {}, onShortcut: () => {} }
   },
   addAttributes() {
     return {
@@ -114,18 +114,19 @@ function numberWidgets(doc: PMNode, onOpen: FootnoteOptions['onOpen'], onLeave: 
           el.dataset.fnId = s.id
           el.contentEditable = 'false'
           el.textContent = `[${n}]`
+          el.addEventListener('mousedown', (e) => e.preventDefault())
+          el.addEventListener('click', (e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            onOpen?.(s.id, el.getBoundingClientRect(), true, e.detail === 0 ? el : undefined)
+          })
+          if (!onOpen) return el
           el.tabIndex = 0
           el.setAttribute('role', 'button')
           el.setAttribute('aria-label', t(`脚注 ${n}`))
           el.setAttribute('aria-haspopup', 'dialog')
-          el.addEventListener('mousedown', (e) => e.preventDefault())
           el.addEventListener('mouseenter', () => onOpen(s.id, el.getBoundingClientRect(), false))
           el.addEventListener('mouseleave', () => onLeave())
-          el.addEventListener('click', (e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            onOpen(s.id, el.getBoundingClientRect(), true, e.detail === 0 ? el : undefined)
-          })
           el.addEventListener('keydown', (e) => {
             if (e.key === 'Tab') {
               e.stopPropagation()

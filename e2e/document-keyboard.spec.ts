@@ -1,10 +1,11 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
-async function openDocument(page: Page, request: APIRequestContext, lang: 'en' | 'zh' = 'zh') {
+async function openDocument(page: Page, request: APIRequestContext, lang: 'en' | 'zh' = 'zh', folderId?: string) {
   const response = await request.post('/api/import/create', {
     headers: { Authorization: 'Bearer dev' },
     data: {
       title: 'Keyboard accessibility',
+      folderId,
       blocks: [
         { type: 'paragraph', delta: [{ insert: 'Annotated text', attributes: { footnote: { id: 'fn-1', note: 'Reference text' } } }] },
       ],
@@ -13,7 +14,7 @@ async function openDocument(page: Page, request: APIRequestContext, lang: 'en' |
   await expect(response).toBeOK()
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.addInitScript((locale) => localStorage.setItem('aiw.lang', locale), lang)
-  await page.goto(`/?token=dev#/d/${(await response.json()).id}`)
+  await page.goto(folderId ? `/?token=dev#/f/${folderId}` : `/?token=dev#/d/${(await response.json()).id}`)
   await expect(page.locator('.fn-num')).toBeVisible()
 }
 
@@ -59,6 +60,19 @@ test('the inline footnote is reachable by Tab and returns focus when dismissed',
   await expect(popover).toBeHidden()
   await expect(marker).toHaveCount(0)
   await expect(page.locator('.ProseMirror')).toBeFocused()
+})
+
+test('markers in the folder editor are visible but not interactive', async ({ page, request }) => {
+  const folder = await request.post('/api/folders', {
+    headers: { Authorization: 'Bearer dev' },
+    data: { name: 'Footnote folder' },
+  })
+  await expect(folder).toBeOK()
+  await openDocument(page, request, 'zh', (await folder.json()).id)
+  const marker = page.locator('.fn-num')
+  await expect(marker).toHaveText('[1]')
+  await expect(marker).not.toHaveAttribute('role', 'button')
+  await expect(marker).not.toHaveAttribute('tabindex', '0')
 })
 
 test('the panel separator resizes with arrows and saves the width', async ({ page, request }) => {

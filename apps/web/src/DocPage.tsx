@@ -129,7 +129,7 @@ export function DocPage({ id }: { id: string }) {
   const [fnNote, setFnNote] = useState('')
   const [fnPop, setFnPop] = useState<{ id: string; x: number; y: number; pinned: boolean; keyboardTrigger?: HTMLElement } | null>(null)
   const fnTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const fnOpenRef = useRef<FootnoteOptions['onOpen']>(() => {})
+  const fnOpenRef = useRef<NonNullable<FootnoteOptions['onOpen']>>(() => {})
   const fnShortcutRef = useRef<() => void>(() => {})
   const fnLeaveRef = useRef<() => void>(() => {})
   const [slash, setSlash] = useState<(Floating & { query: string; index: number; from: number; above: number }) | null>(null)
@@ -592,7 +592,7 @@ export function DocPage({ id }: { id: string }) {
   }
 
   // Footnotes: number popover, note input (bubble) and the references list.
-  const openFootnote: FootnoteOptions['onOpen'] = (id, rect, pinned, keyboardTrigger) => {
+  const openFootnote: NonNullable<FootnoteOptions['onOpen']> = (id, rect, pinned, keyboardTrigger) => {
     if (fnTimer.current) clearTimeout(fnTimer.current)
     setFnPop((cur) => !pinned && cur?.keyboardTrigger ? cur : { id, x: rect.left, y: rect.bottom + 6, pinned, keyboardTrigger })
   }

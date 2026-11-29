@@ -5,7 +5,7 @@ import { Editor } from '@tiptap/core'
 import { editorExtensions, type EditorExtensionOptions } from './editor/extensions'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection } from '@tiptap/pm/state'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { IndexeddbPersistence } from 'y-indexeddb'
 import * as Y from 'yjs'
 import { api, ApiError, collabUrl, download, getToken, notifyComment, post, printHtml, type DocMeta } from './api'
@@ -18,11 +18,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tip, TooltipProvider } from './components/ui/tooltip'
 import { useBlockPreview } from './lib/useBlockPreview'
 import { useMedia } from './lib/useMedia'
-import { clampPanelWidth } from './lib/panelWidth'
+import { clampPanelWidth, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH } from './lib/panelWidth'
 import { isImeComposing } from './lib/keyboard'
 import { cn } from './lib/utils'
 import { SidebarToggle, useWorkspaceOptional } from './Shell'
-import { addFootnote, FootnoteList, FootnotePopover, scrollToFootnote } from './editor/footnotes'
+import { addFootnote, FootnoteList, FootnotePopover, scrollToFootnote, type FootnoteOptions } from './editor/footnotes'
 import { moveBlock, SLASH_ITEMS } from './editor/schema'
 import { BlockMenu, type MenuAction, type MenuSection } from './editor/BlockMenu'
 import { AiDiagramDialog, type AiDiagramInitial, type DialogKind } from './editor/AiDiagramDialog'
@@ -127,9 +127,9 @@ export function DocPage({ id }: { id: string }) {
   const [versionsKey, setVersionsKey] = useState(0)
   const [bubble, setBubble] = useState<(Floating & { custom: boolean; commenting?: boolean; ai?: boolean; footnote?: boolean }) | null>(null)
   const [fnNote, setFnNote] = useState('')
-  const [fnPop, setFnPop] = useState<{ id: string; x: number; y: number; pinned: boolean } | null>(null)
+  const [fnPop, setFnPop] = useState<{ id: string; x: number; y: number; pinned: boolean; keyboardTrigger?: HTMLElement } | null>(null)
   const fnTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const fnOpenRef = useRef<(id: string, rect: DOMRect, pinned: boolean) => void>(() => {})
+  const fnOpenRef = useRef<FootnoteOptions['onOpen']>(() => {})
   const fnShortcutRef = useRef<() => void>(() => {})
   const fnLeaveRef = useRef<() => void>(() => {})
   const [slash, setSlash] = useState<(Floating & { query: string; index: number; from: number; above: number }) | null>(null)
@@ -138,6 +138,7 @@ export function DocPage({ id }: { id: string }) {
   const layoutRef = useRef<HTMLDivElement>(null)
   const editorAreaRef = useRef<HTMLDivElement>(null)
   const pageRef = useRef<HTMLElement>(null)
+  const panelId = useId()
   const [available, setAvailable] = useState(Infinity)
   const availableWidth = (): number => {
     const layout = layoutRef.current
@@ -159,6 +160,23 @@ export function DocPage({ id }: { id: string }) {
     update()
     return () => observer.disconnect()
   }, [narrow, missing])
+  const commitPanelWidth = (width: number): void => {
+    setPanelW(width)
+    try { localStorage.setItem('aiw.panelW', String(width)) } catch { /* ignore */ }
+  }
+  const resizeFromKeyboard = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    let width: number
+    switch (e.key) {
+      case 'ArrowLeft': width = displayedPanelW + 16; break
+      case 'ArrowRight': width = displayedPanelW - 16; break
+      case 'Home': width = MIN_PANEL_WIDTH; break
+      case 'End': width = MAX_PANEL_WIDTH; break
+      default: return
+    }
+    e.preventDefault()
+    const next = clampPanelWidth(width, availableWidth())
+    if (next !== displayedPanelW) commitPanelWidth(next)
+  }
   const startResize = (e: React.PointerEvent<HTMLDivElement>): void => {
     e.preventDefault()
     const startX = e.clientX
@@ -172,9 +190,7 @@ export function DocPage({ id }: { id: string }) {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       document.body.style.userSelect = ''
-      w = clampPanelWidth(w, availableWidth())
-      setPanelW(w)
-      try { localStorage.setItem('aiw.panelW', String(w)) } catch { /* ignore */ }
+      commitPanelWidth(clampPanelWidth(w, availableWidth()))
     }
     document.body.style.userSelect = 'none'
     window.addEventListener('pointermove', move)
@@ -435,7 +451,7 @@ export function DocPage({ id }: { id: string }) {
         ydoc, docId: id,
         onError: (text) => workspace?.notify(text, { error: true }),
         user: () => ({ author, tracking: trackingRef.current }),
-        footnote: { onOpen: (id, rect, pinned) => fnOpenRef.current(id, rect, pinned), onLeave: () => fnLeaveRef.current(), onShortcut: () => fnShortcutRef.current() },
+        footnote: { onOpen: (...args) => fnOpenRef.current(...args), onLeave: () => fnLeaveRef.current(), onShortcut: () => fnShortcutRef.current() },
         caret: providerRef.current ? { provider: providerRef.current, user: { name: author, color: COLORS[Math.floor(Math.random() * COLORS.length)]! } } : undefined,
       }),
       editorProps: {
@@ -576,9 +592,9 @@ export function DocPage({ id }: { id: string }) {
   }
 
   // Footnotes: number popover, note input (bubble) and the references list.
-  const openFootnote = (id: string, rect: DOMRect, pinned: boolean): void => {
+  const openFootnote: FootnoteOptions['onOpen'] = (id, rect, pinned, keyboardTrigger) => {
     if (fnTimer.current) clearTimeout(fnTimer.current)
-    setFnPop({ id, x: rect.left, y: rect.bottom + 6, pinned })
+    setFnPop((cur) => !pinned && cur?.keyboardTrigger ? cur : { id, x: rect.left, y: rect.bottom + 6, pinned, keyboardTrigger })
   }
   const leaveFootnote = (): void => {
     if (fnTimer.current) clearTimeout(fnTimer.current)
@@ -1276,6 +1292,7 @@ export function DocPage({ id }: { id: string }) {
                 id={fnPop.id}
                 x={fnPop.x}
                 y={fnPop.y}
+                keyboardTrigger={fnPop.keyboardTrigger}
                 onEnter={keepFootnote}
                 onLeave={leaveFootnote}
                 onClose={() => setFnPop(null)}
@@ -1312,8 +1329,21 @@ export function DocPage({ id }: { id: string }) {
           })()}
         </div>
         {!narrow && panelOpen && (
-          <aside className="relative flex shrink-0 flex-col border-l border-border bg-background" style={{ width: displayedPanelW }} aria-label="面板">
-            <div className="panel-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整面板宽度" onPointerDown={startResize} onDoubleClick={() => { setPanelW(340); try { localStorage.removeItem('aiw.panelW') } catch { /* ignore */ } }} />
+          <aside id={panelId} className="relative flex shrink-0 flex-col border-l border-border bg-background" style={{ width: displayedPanelW }} aria-label="面板">
+            <div
+              className="panel-resizer"
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="调整面板宽度"
+              aria-controls={panelId}
+              aria-valuemin={clampPanelWidth(MIN_PANEL_WIDTH, available)}
+              aria-valuemax={clampPanelWidth(MAX_PANEL_WIDTH, available)}
+              aria-valuenow={displayedPanelW}
+              onKeyDown={resizeFromKeyboard}
+              onPointerDown={startResize}
+              onDoubleClick={() => { setPanelW(340); try { localStorage.removeItem('aiw.panelW') } catch { /* ignore */ } }}
+            />
             {panel}
           </aside>
         )}

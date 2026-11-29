@@ -73,47 +73,95 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const [clipperError, setClipperError] = useState('')
   const [error, setError] = useState('')
   const loadSequence = useRef(0)
+  const modelsSequence = useRef(0)
+  const clipperSequence = useRef(0)
+  const modelRef = useRef('')
+  const modelDirty = useRef(false)
+  const serverDefaultRef = useRef('')
+
+  const loadModels = async (mode: 'full' | 'providers', modelSeq: number, fullSeq?: number): Promise<boolean> => {
+    const m = await api<ModelsResponse>('/models')
+    if (modelSeq !== modelsSequence.current || (fullSeq !== undefined && fullSeq !== loadSequence.current)) return false
+    setModels(m)
+    const serverDefault = m.default ?? ''
+    const serverDefaultChanged = serverDefault !== serverDefaultRef.current
+    serverDefaultRef.current = serverDefault
+    if (mode === 'full' || !modelDirty.current || serverDefaultChanged || !m.models.some((x) => x.id === modelRef.current)) {
+      modelDirty.current = false
+      modelRef.current = serverDefault
+      setModel(serverDefault)
+      setDefaultProvider(m.models.find((x) => x.id === serverDefault)?.provider ?? '')
+    } else {
+      setDefaultProvider(m.models.find((x) => x.id === modelRef.current)?.provider ?? '')
+    }
+    const all = m.externalAgentsAll ?? []
+    setKnown(all)
+    if (mode === 'full') {
+      setAgents(all.filter((a) => !a.builtin).map(({ id, label, command, args }) => ({ id, label, command, args })))
+    }
+    return true
+  }
+
+  /** Loads 模型分工. A failure only hides this section; the rest of the page keeps working. */
+  const loadRoles = async (mode: 'full' | 'providers', modelSeq: number, fullSeq?: number): Promise<void> => {
+    try {
+      const r = await api<{ roles: RoleRow[] }>('/model-roles')
+      if (modelSeq !== modelsSequence.current || (fullSeq !== undefined && fullSeq !== loadSequence.current)) return
+      setRoles(r.roles)
+      if (mode === 'full') {
+        setRoleValues(Object.fromEntries(r.roles.map((x) => [x.key, x.value])))
+      } else {
+        setRoleValues((cur) => Object.fromEntries(r.roles.map((x) => {
+          const prev = cur[x.key]
+          const keep = prev !== undefined && (prev === '' || x.options.some((o) => o.id === prev))
+          return [x.key, keep ? prev : x.value]
+        })))
+      }
+      setRolesError('')
+    } catch (err) {
+      if (modelSeq !== modelsSequence.current || (fullSeq !== undefined && fullSeq !== loadSequence.current)) return
+      setRoles(null)
+      setRolesError(`模型分工暂时不可用${err instanceof Error ? `：${err.message}` : ''}`)
+    }
+  }
+
+  const loadClipperTokens = async (clipSeq = ++clipperSequence.current): Promise<void> => {
+    const { tokens } = await api<{ tokens: ClipperToken[] }>('/clipper/tokens')
+    if (clipSeq !== clipperSequence.current) return
+    setClipperTokens(tokens)
+  }
 
   const load = async (): Promise<void> => {
     const sequence = ++loadSequence.current
-    const m = await api<ModelsResponse>('/models')
-    if (sequence !== loadSequence.current) return
-    setModels(m)
-    setModel(m.default ?? '')
-    setDefaultProvider(m.models.find((x) => x.id === m.default)?.provider ?? '')
-    const all = m.externalAgentsAll ?? []
-    setKnown(all)
-    setAgents(all.filter((a) => !a.builtin).map(({ id, label, command, args }) => ({ id, label, command, args })))
+    const modelSeq = ++modelsSequence.current
+    const clipSeq = ++clipperSequence.current
+    if (!await loadModels('full', modelSeq, sequence)) return
     const settings = await api<{ preferences: string }>('/settings')
     if (sequence !== loadSequence.current) return
     setPreferences(settings.preferences)
-    await loadRoles(sequence)
+    await loadRoles('full', modelSeq, sequence)
     if (sequence !== loadSequence.current) return
     const nextUsage = await api<NonNullable<typeof usage>>('/usage')
     if (sequence !== loadSequence.current) return
     setUsage(nextUsage)
-    const { tokens } = await api<{ tokens: ClipperToken[] }>('/clipper/tokens')
-    if (sequence !== loadSequence.current) return
-    setClipperTokens(tokens)
+    if (clipSeq !== clipperSequence.current) return
+    await loadClipperTokens(clipSeq)
   }
-  /** Loads 模型分工. A failure only hides this section; the rest of the page keeps working. */
-  const loadRoles = async (sequence: number): Promise<void> => {
-    try {
-      const r = await api<{ roles: RoleRow[] }>('/model-roles')
-      if (sequence !== loadSequence.current) return
-      setRoles(r.roles)
-      setRoleValues(Object.fromEntries(r.roles.map((x) => [x.key, x.value])))
-      setRolesError('')
-    } catch (err) {
-      if (sequence !== loadSequence.current) return
-      setRoles(null)
-      setRolesError(`模型分工暂时不可用${err instanceof Error ? `：${err.message}` : ''}`)
-    }
+
+  const reloadProviders = async (): Promise<void> => {
+    const modelSeq = ++modelsSequence.current
+    if (!await loadModels('providers', modelSeq)) return
+    await loadRoles('providers', modelSeq)
+    if (modelSeq !== modelsSequence.current) return
+    const nextUsage = await api<NonNullable<typeof usage>>('/usage')
+    if (modelSeq !== modelsSequence.current) return
+    setUsage(nextUsage)
   }
   useEffect(() => void load(), [])
 
   const save = async (): Promise<void> => {
     ++loadSequence.current
+    ++modelsSequence.current
     setError('')
     try {
       // External agents are a desktop-only feature.
@@ -151,7 +199,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
     try {
       const res = await post<{ token: string }>('/clipper/tokens', { name: '手动连接' })
       setConnectCode(encodeConnectCode({ url: location.origin, token: res.token, mode: 'local' }))
-      await load()
+      await loadClipperTokens()
     } catch (err) {
       setClipperError(err instanceof Error ? err.message : '生成连接码失败')
     }
@@ -160,7 +208,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
     setClipperError('')
     try {
       await api(`/clipper/tokens/${tid}`, { method: 'DELETE' })
-      await load()
+      await loadClipperTokens()
     } catch (err) {
       setClipperError(err instanceof Error ? err.message : '撤销失败')
     }
@@ -177,8 +225,11 @@ export function Settings({ onClose }: { onClose: () => void }) {
               aria-label="默认提供方"
               value={defaultProvider}
               onValueChange={(v) => {
+                const nextModel = (models?.models ?? []).find((m) => m.provider === v)?.id ?? ''
+                modelDirty.current = true
+                modelRef.current = nextModel
                 setDefaultProvider(v)
-                setModel((models?.models ?? []).find((m) => m.provider === v)?.id ?? '')
+                setModel(nextModel)
               }}
               placeholder="没有可用的提供方"
               options={Array.from(new Map((models?.models ?? []).map((m) => [m.provider, models?.providerList?.find((p) => p.id === m.provider)?.name ?? m.provider]))).map(([value, label]) => ({ value, label, translateLabel: false }))}
@@ -190,7 +241,11 @@ export function Settings({ onClose }: { onClose: () => void }) {
               className="mt-1"
               aria-label="默认模型"
               value={model}
-              onValueChange={setModel}
+              onValueChange={(v) => {
+                modelDirty.current = true
+                modelRef.current = v
+                setModel(v)
+              }}
               placeholder="没有可用的模型"
               options={(models?.models ?? []).filter((m) => !defaultProvider || m.provider === defaultProvider).map((m) => ({ value: m.id, label: m.label + (m.verified ? '' : t('（未验证）')), translateLabel: false }))}
             />
@@ -226,7 +281,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         <p className="muted small">从目录添加提供方，配置密钥和可用模型，并查看余额和用量。</p>
         {models?.providerList && <p className="muted small">{`目前有 ${models.providerList.filter((p) => p.status === 'ready').length} 个提供方可用，${models.models.length} 个模型已启用。`}</p>}
         <div className="row"><Button onClick={() => setManage(true)}>管理提供方…</Button></div>
-        {manage && <Providers onClose={() => setManage(false)} onChanged={() => void load()} />}
+        {manage && <Providers onClose={() => setManage(false)} onChanged={() => void reloadProviders()} />}
         {isDesktop && (
           <>
             <h3 className="sect">外部 Agent</h3>

@@ -330,6 +330,8 @@ interface Followup {
   carry: { pos: number; ch: string; old: CharId; ins: string[]; del: string[]; comments: string[] }[]
   /** Ranges of the new document that this edit inserted. */
   inserted: { from: number; to: number }[]
+  /** True when the edit overlapped an existing decoration and needs a post-sync repaint. */
+  refresh?: boolean
 }
 
 const isRemote = (tr: Transaction): boolean => !!tr.getMeta(ySyncPluginKey)
@@ -439,7 +441,7 @@ export const Tracked = Extension.create<TrackedOptions>({
       const touchesDeco = !!currentSet && currentSet !== DecorationSet.empty && f.inserted.some(
         (r) => currentSet.find(Math.max(0, r.from - 1), Math.min(docSize, r.to + 1)).length > 0,
       )
-      if (mutated || touchesDeco) refresh()
+      if (mutated || f.refresh || touchesDeco) refresh()
     }
 
     /**
@@ -591,14 +593,26 @@ export const Tracked = Extension.create<TrackedOptions>({
           // Moved text is not new text, even with tracking on.
           if (move) f.inserted = []
           const mapped = set === DecorationSet.empty ? set : set.map(tr.mapping, tr.doc)
+          const prevSize = oldState.doc.content.size
+          let touchedOldDeco = false
+          if (set !== DecorationSet.empty) {
+            tr.mapping.maps.forEach((map, i) => {
+              if (touchedOldDeco) return
+              const prevMap = tr.mapping.slice(0, i).invert()
+              map.forEach((oldStart, oldEnd) => {
+                if (touchedOldDeco) return
+                const a = Math.max(0, prevMap.map(oldStart, -1) - 1)
+                const b = Math.min(prevSize, prevMap.map(oldEnd, 1) + 1)
+                if (set.find(Math.min(a, b), Math.max(a, b)).length > 0) touchedOldDeco = true
+              })
+            })
+          }
           const needsSettle = f.carry.length > 0 || (f.inserted.length > 0 && (me.tracking || idx.hasPendingIns))
           if (needsSettle) {
+            if (touchedOldDeco) f.refresh = true
             queue.push(f)
-          } else if (mapped !== DecorationSet.empty && f.inserted.length > 0) {
-            const newSize = newState.doc.content.size
-            if (f.inserted.some((r) => mapped.find(Math.max(0, r.from - 1), Math.min(newSize, r.to + 1)).length > 0)) {
-              refresh()
-            }
+          } else if (touchedOldDeco) {
+            refresh()
           }
           return mapped
         },

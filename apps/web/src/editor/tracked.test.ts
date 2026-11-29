@@ -129,7 +129,8 @@ describe('tracked editor range walks and typing behavior', () => {
 
     // Move p2 (index 1) above p1 (index 0)
     const p2Pos = editor.state.doc.child(0).nodeSize
-    expect(moveBlock(editor.view, p2Pos, -1)).toBe(true)
+    editor.commands.setTextSelection(p2Pos + 1)
+    expect(moveBlock(editor, -1)).toBe(true)
     await flush()
 
     expect(listChanges(ydoc)).toHaveLength(1)
@@ -183,6 +184,32 @@ describe('tracked editor range walks and typing behavior', () => {
     const num2 = host.querySelector('.fn-num')
     expect(num2).not.toBeNull()
     expect(num2!.previousSibling?.textContent).toBe('note')
+
+    host.remove()
+    ydoc.destroy()
+  })
+
+  it('repaints surviving comment highlights when deleting the first of two identical characters', async () => {
+    const ydoc = new Y.Doc()
+    const p = insertBlock(ydoc, 0, 'p1', 'aa')
+    const firstChar = rawChars(blockText(p)).slice(0, 1)
+    addComment(ydoc, { ids: firstChar, quote: 'a', blockId: 'p1' }, 'Me', 'Anchored to first a')
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    editor = new Editor({
+      element: host,
+      extensions: editorExtensions({ ydoc, docId: 'test', user: () => ({ author: 'Me', tracking: false }), placeholder: '' }),
+    })
+
+    expect(host.querySelectorAll('.cm').length).toBe(1)
+
+    // Delete the first 'a' (pos 1..2). Yjs retains the first 'a' item id for the surviving 'a'.
+    editor.commands.deleteRange({ from: 1, to: 2 })
+    await flush()
+
+    expect(listComments(ydoc)[0]!.orphaned).toBe(false)
+    expect(host.querySelectorAll('.cm').length).toBe(1)
 
     host.remove()
     ydoc.destroy()

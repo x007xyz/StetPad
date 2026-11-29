@@ -127,6 +127,10 @@ function numberWidgets(doc: PMNode, onOpen: FootnoteOptions['onOpen'], onLeave: 
             onOpen(s.id, el.getBoundingClientRect(), true, e.detail === 0 ? el : undefined)
           })
           el.addEventListener('keydown', (e) => {
+            if (e.key === 'Tab') {
+              e.stopPropagation()
+              return
+            }
             if ((e.key !== 'Enter' && e.key !== ' ') || isImeComposing(e)) return
             e.preventDefault()
             e.stopPropagation()

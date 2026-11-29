@@ -226,7 +226,10 @@ export function FootnotePopover({
       if (!(e.target as HTMLElement).closest?.('.fn-pop, .fn-num')) onClose()
     }
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') closeAndRestoreFocus()
+      if (e.key !== 'Escape') return
+      const focused = document.activeElement
+      if (focused === keyboardTrigger || dialog.current?.contains(focused)) closeAndRestoreFocus()
+      else onClose()
     }
     document.addEventListener('mousedown', down)
     document.addEventListener('keydown', key)
@@ -234,7 +237,7 @@ export function FootnotePopover({
       document.removeEventListener('mousedown', down)
       document.removeEventListener('keydown', key)
     }
-  }, [onClose, closeAndRestoreFocus])
+  }, [onClose, closeAndRestoreFocus, keyboardTrigger])
 
   if (!spot) return null
   const editable = editor.isEditable

@@ -75,6 +75,26 @@ test('markers in the folder editor are visible but not interactive', async ({ pa
   await expect(marker).not.toHaveAttribute('tabindex', '0')
 })
 
+test('Escape closes a footnote without stealing focus from the AI composer', async ({ page, request }) => {
+  await openDocument(page, request)
+  await page.getByRole('button', { name: 'AI', exact: true }).last().click()
+  const composer = page.getByPlaceholder(/^让 AI 修改这篇文档/)
+  await expect(composer).toBeVisible()
+
+  await page.locator('.fn-num').focus()
+  await page.keyboard.press('Enter')
+  const popover = page.getByRole('dialog', { name: '脚注 1' })
+  await expect(popover.getByRole('button', { name: '编辑', exact: true })).toBeFocused()
+  await composer.focus()
+  await page.keyboard.type('@')
+  const mentions = page.getByRole('listbox', { name: '引用评论或段落' })
+  await expect(mentions).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(mentions).toBeHidden()
+  await expect(popover).toBeHidden()
+  await expect(composer).toBeFocused()
+})
+
 test('the panel separator resizes with arrows and saves the width', async ({ page, request }) => {
   await openDocument(page, request)
   const panel = page.getByRole('complementary', { name: '面板', exact: true })

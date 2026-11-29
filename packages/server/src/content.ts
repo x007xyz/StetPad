@@ -999,8 +999,7 @@ export async function blocksToDocx(input: Block[], title: string, opts: DocxOpti
     const level = Number(b.attrs.indent ?? 0)
     while (orderedLists.length && orderedLists.at(-1)!.level > level) orderedLists.pop()
     if (b.type !== 'orderedItem') {
-      if (b.type !== 'bulletItem' && b.type !== 'taskItem') orderedLists.length = 0
-      else if (orderedLists.at(-1)?.level === level) orderedLists.pop()
+      if (orderedLists.at(-1)?.level === level) orderedLists.pop()
       previousOrdered = undefined
     }
     switch (b.type) {

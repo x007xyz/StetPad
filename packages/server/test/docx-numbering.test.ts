@@ -63,3 +63,16 @@ it('breaks numbering at the indent of a bullet or task without breaking its pare
     parent, parent, bullet, parent, bullet, newChild, newChild, parent, bullet, newParent,
   ])
 })
+
+it('preserves a parent list across an indented paragraph', async () => {
+  const { paragraphs } = await exportNumbering([
+    block('Parent A'), block('Child A', 'orderedItem', 1),
+    block('Indented note', 'paragraph', 1),
+    block('New child', 'orderedItem', 1), block('Parent B'),
+  ])
+  const parent = paragraphs[0]!.numId
+  const newChild = paragraphs[3]!.numId
+  expect(paragraphs[4]!.numId).toBe(parent)
+  expect(newChild).not.toBe(parent)
+  expect(paragraphs.map((p) => p.numId)).toEqual([parent, parent, undefined, newChild, parent])
+})

@@ -104,7 +104,7 @@ const LIMITS = { quick: 8, chat: 40 }
 
 function runErrorMessage(err: unknown, keys: readonly string[]): string {
   let message = err instanceof Error ? err.message : String(err)
-  for (const key of keys) message = message.replaceAll(key, '[REDACTED]')
+  for (const key of [...keys].sort((a, b) => b.length - a.length)) message = message.replaceAll(key, '[REDACTED]')
   message = message
     .replace(/\bBearer\s+[a-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
     .replace(/\b(?:x[-_])?api[-_ ]?key["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&"'<>]+)/gi, 'API key: [REDACTED]')

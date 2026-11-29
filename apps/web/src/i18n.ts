@@ -224,7 +224,7 @@ Object.assign(EXACT, {
   '编辑工具': 'Editing tools',
   '文档操作': 'Document actions',
   '更多': 'More',
-  '拖动调整面板宽度': 'Drag to resize the panel',
+  '调整面板宽度': 'Resize the panel',
   '脚注内容': 'Footnote text',
   '添加脚注': 'Add footnote',
   '行内公式': 'Inline math',

@@ -3,8 +3,10 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import type { FootnoteInfo } from '@stetpad/crdt'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '../components/ui/button'
+import { t } from '../i18n'
+import { isImeComposing } from '../lib/keyboard'
 
 /**
  * Footnotes. A footnote is the mark `footnote` with attrs `{ id, note }` over
@@ -14,8 +16,8 @@ import { Button } from '../components/ui/button'
  */
 
 export interface FootnoteOptions {
-  /** A number was hovered (pinned: false) or clicked (pinned: true). */
-  onOpen: (id: string, rect: DOMRect, pinned: boolean) => void
+  /** A number was hovered or activated; keyboard activation supplies the focus return target. */
+  onOpen?: (id: string, rect: DOMRect, pinned: boolean, keyboardTrigger?: HTMLElement) => void
   /** The pointer left a number. */
   onLeave: () => void
   /** Mod-Alt-f: open the note input for the current selection. */
@@ -26,7 +28,7 @@ export const Footnote = Mark.create<FootnoteOptions>({
   name: 'footnote',
   inclusive: false,
   addOptions() {
-    return { onOpen: () => {}, onLeave: () => {}, onShortcut: () => {} }
+    return { onLeave: () => {}, onShortcut: () => {} }
   },
   addAttributes() {
     return {
@@ -113,12 +115,27 @@ function numberWidgets(doc: PMNode, onOpen: FootnoteOptions['onOpen'], onLeave: 
           el.contentEditable = 'false'
           el.textContent = `[${n}]`
           el.addEventListener('mousedown', (e) => e.preventDefault())
-          el.addEventListener('mouseenter', () => onOpen(s.id, el.getBoundingClientRect(), false))
-          el.addEventListener('mouseleave', () => onLeave())
           el.addEventListener('click', (e) => {
             e.preventDefault()
             e.stopPropagation()
-            onOpen(s.id, el.getBoundingClientRect(), true)
+            onOpen?.(s.id, el.getBoundingClientRect(), true, e.detail === 0 ? el : undefined)
+          })
+          if (!onOpen) return el
+          el.tabIndex = 0
+          el.setAttribute('role', 'button')
+          el.setAttribute('aria-label', t(`脚注 ${n}`))
+          el.setAttribute('aria-haspopup', 'dialog')
+          el.addEventListener('mouseenter', () => onOpen(s.id, el.getBoundingClientRect(), false))
+          el.addEventListener('mouseleave', () => onLeave())
+          el.addEventListener('keydown', (e) => {
+            if (e.key === 'Tab') {
+              e.stopPropagation()
+              return
+            }
+            if ((e.key !== 'Enter' && e.key !== ' ') || isImeComposing(e)) return
+            e.preventDefault()
+            e.stopPropagation()
+            onOpen(s.id, el.getBoundingClientRect(), true, el)
           })
           return el
         },
@@ -173,6 +190,7 @@ export function FootnotePopover({
   id,
   x,
   y,
+  keyboardTrigger,
   onEnter,
   onLeave,
   onClose,
@@ -181,22 +199,37 @@ export function FootnotePopover({
   id: string
   x: number
   y: number
+  keyboardTrigger?: HTMLElement
   onEnter: () => void
   onLeave: () => void
   onClose: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  const dialog = useRef<HTMLDivElement>(null)
+  const edit = useRef<HTMLButtonElement>(null)
   const spots = footnoteSpots(editor.state.doc)
   const index = spots.findIndex((s) => s.id === id)
   const spot = spots[index]
+
+  useLayoutEffect(() => {
+    if (keyboardTrigger && !editing) (edit.current ?? dialog.current)?.focus()
+  }, [keyboardTrigger, editing])
+
+  const closeAndRestoreFocus = useCallback((): void => {
+    onClose()
+    if (keyboardTrigger) (keyboardTrigger.isConnected ? keyboardTrigger : editor.view.dom).focus()
+  }, [editor, keyboardTrigger, onClose])
 
   useEffect(() => {
     const down = (e: MouseEvent): void => {
       if (!(e.target as HTMLElement).closest?.('.fn-pop, .fn-num')) onClose()
     }
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key !== 'Escape') return
+      const focused = document.activeElement
+      if (focused === keyboardTrigger || dialog.current?.contains(focused)) closeAndRestoreFocus()
+      else onClose()
     }
     document.addEventListener('mousedown', down)
     document.addEventListener('keydown', key)
@@ -204,12 +237,12 @@ export function FootnotePopover({
       document.removeEventListener('mousedown', down)
       document.removeEventListener('keydown', key)
     }
-  }, [onClose])
+  }, [onClose, closeAndRestoreFocus, keyboardTrigger])
 
   if (!spot) return null
   const editable = editor.isEditable
   return (
-    <div className="fn-pop" role="dialog" aria-label={`脚注 ${index + 1}`} style={{ left: Math.max(8, Math.min(x, window.innerWidth - 328)), top: y }} onMouseEnter={onEnter} onMouseLeave={onLeave}>
+    <div ref={dialog} className="fn-pop" role="dialog" tabIndex={keyboardTrigger ? -1 : undefined} aria-label={`脚注 ${index + 1}`} style={{ left: Math.max(8, Math.min(x, window.innerWidth - 328)), top: y }} onMouseEnter={onEnter} onMouseLeave={onLeave}>
       <div className="fn-pop-head">{`脚注 ${index + 1}`}</div>
       {editing ? (
         <form
@@ -231,8 +264,8 @@ export function FootnotePopover({
           <div className="fn-pop-text">{spot.note ? <span translate="no">{spot.note}</span> : <span className="muted">（空）</span>}</div>
           {editable && (
             <div className="fn-pop-actions">
-              <Button type="button" variant="ghost" size="sm" onClick={() => { setDraft(spot.note); setEditing(true) }}>编辑</Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => { removeFootnote(editor, id); onClose() }}>删除脚注</Button>
+              <Button ref={edit} type="button" variant="ghost" size="sm" onClick={() => { setDraft(spot.note); setEditing(true) }}>编辑</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => { removeFootnote(editor, id); closeAndRestoreFocus() }}>删除脚注</Button>
             </div>
           )}
         </>

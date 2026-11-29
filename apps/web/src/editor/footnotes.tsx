@@ -66,7 +66,7 @@ export const Footnote = Mark.create<FootnoteOptions>({
           init: (_, state) => numberWidgets(state.doc, onOpen, onLeave),
           apply: (tr, old, prev, next) => {
             if (!tr.docChanged) return old
-            if (!trTouchesMark(tr, prev.doc, next.doc, 'footnote')) {
+            if (!trTouchesMark(tr, prev.doc, next.doc, 'footnote') && !trTouchesDecos(tr, old, prev.doc.content.size)) {
               return old === DecorationSet.empty ? old : old.map(tr.mapping, next.doc)
             }
             return numberWidgets(next.doc, onOpen, onLeave)
@@ -104,6 +104,23 @@ function rangeHasMark(doc: PMNode, from: number, to: number, markName: string): 
     return true
   })
   return found
+}
+
+/** True when any edited range in `tr` overlaps or touches a decoration in `decos`. */
+export function trTouchesDecos(tr: Transaction, decos: DecorationSet, prevSize: number): boolean {
+  if (decos === DecorationSet.empty) return false
+  let touched = false
+  tr.mapping.maps.forEach((map, i) => {
+    if (touched) return
+    const prevMap = tr.mapping.slice(0, i).invert()
+    map.forEach((oldStart, oldEnd) => {
+      if (touched) return
+      const a = Math.max(0, prevMap.map(oldStart, -1))
+      const b = Math.min(prevSize, prevMap.map(oldEnd, 1))
+      if (decos.find(Math.min(a, b), Math.max(a, b)).length > 0) touched = true
+    })
+  })
+  return touched
 }
 
 /** True when a transaction may have added, removed, or edited text carrying `markName`. */

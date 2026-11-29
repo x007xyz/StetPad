@@ -159,4 +159,32 @@ describe('tracked editor range walks and typing behavior', () => {
     host.remove()
     ydoc.destroy()
   })
+
+  it('keeps footnote marker pinned right after the footnote when typing or deleting immediately after it', () => {
+    const ydoc = new Y.Doc()
+    const p = insertBlock(ydoc, 0, 'p1', 'Has note tail')
+    blockText(p).format(4, 4, { footnote: { id: 'fn-1', note: 'My footnote' } }) // 'note' at doc pos 5..9
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    editor = new Editor({
+      element: host,
+      extensions: editorExtensions({ ydoc, docId: 'test', user: () => ({ author: 'Me', tracking: false }), placeholder: '' }),
+    })
+
+    // Type unmarked text immediately after 'note' (pos 9)
+    editor.commands.insertContentAt(9, 'XY')
+    const num1 = host.querySelector('.fn-num')
+    expect(num1).not.toBeNull()
+    expect(num1!.previousSibling?.textContent).toBe('note')
+
+    // Delete starting at pos 9 ('XY')
+    editor.commands.deleteRange({ from: 9, to: 11 })
+    const num2 = host.querySelector('.fn-num')
+    expect(num2).not.toBeNull()
+    expect(num2!.previousSibling?.textContent).toBe('note')
+
+    host.remove()
+    ydoc.destroy()
+  })
 })

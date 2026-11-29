@@ -5,6 +5,28 @@ import { cn } from '../lib/utils'
 
 export type OutlineItem = { id: string; text: string; level: 1 | 2 | 3 }
 
+type OutlineElement = { id: string; el: Element }
+
+export function findOutlineElements(page: Element, items: readonly OutlineItem[]): OutlineElement[] {
+  const byId = new Map<string, Element>()
+  for (const el of page.querySelectorAll('.prose [data-block-id]')) {
+    const id = el.getAttribute('data-block-id')!
+    if (!byId.has(id)) byId.set(id, el)
+  }
+  return items.flatMap(({ id }) => {
+    const el = byId.get(id)
+    return el ? [{ id, el }] : []
+  })
+}
+
+export function activeOutlineId(elements: readonly OutlineElement[], top: number, fallback: string): string {
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const { id, el } = elements[i]!
+    if (el.getBoundingClientRect().top <= top) return id || fallback
+  }
+  return fallback
+}
+
 /**
  * Heading list of the revised text (h1–h3, non-empty), plus the id of the heading
  * currently at the top of the `main.page` scroll area.
@@ -23,18 +45,30 @@ export function useOutline(ydoc: Y.Doc, tick: number): { items: OutlineItem[]; a
   useEffect(() => {
     const page = document.querySelector<HTMLElement>('main.page')
     if (!page) return
+    let elements: OutlineElement[] | undefined
+    let frame: number | undefined
     const update = (): void => {
-      const top = page.getBoundingClientRect().top + 80
-      let cur = ''
-      for (const it of items) {
-        const el = page.querySelector(`.prose [data-block-id="${CSS.escape(it.id)}"]`)
-        if (el && el.getBoundingClientRect().top <= top) cur = it.id
-      }
-      setActive(cur || items[0]?.id || '')
+      frame = undefined
+      elements ??= findOutlineElements(page, items)
+      setActive(activeOutlineId(elements, page.getBoundingClientRect().top + 80, items[0]?.id ?? ''))
     }
+    const schedule = (): void => {
+      if (frame === undefined) frame = requestAnimationFrame(update)
+    }
+    const observer = new MutationObserver((records) => {
+      if (!records.some((record) => record.attributeName !== 'class' ||
+        (record.target as Element).classList.contains('prose') !== !!record.oldValue?.split(/\s+/).includes('prose'))) return
+      elements = undefined
+      schedule()
+    })
+    observer.observe(page, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-block-id', 'class'], attributeOldValue: true })
     update()
-    page.addEventListener('scroll', update, { passive: true })
-    return () => page.removeEventListener('scroll', update)
+    page.addEventListener('scroll', schedule, { passive: true })
+    return () => {
+      page.removeEventListener('scroll', schedule)
+      observer.disconnect()
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
   }, [items])
 
   return { items, active }

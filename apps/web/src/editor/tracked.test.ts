@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { addComment, blockText, content, insertBlock, listChanges, listComments, rawChars, trackedInsert } from '@stetpad/crdt'
 import { editorExtensions } from './extensions'
+import { moveBlock } from './schema'
 import { walk, walkRange } from './tracked'
 
 let editor: Editor | undefined
@@ -109,6 +110,31 @@ describe('tracked editor range walks and typing behavior', () => {
     expect(host.querySelectorAll('.math-view').length).toBe(1)
 
     host.remove()
+    ydoc.destroy()
+  })
+
+  it('preserves changes and comments on displaced blocks after moveBlock', async () => {
+    const ydoc = new Y.Doc()
+    const p1 = insertBlock(ydoc, 0, 'p1', 'First paragraph')
+    insertBlock(ydoc, 1, 'p2', 'Second paragraph')
+    insertBlock(ydoc, 2, 'p3', 'Third paragraph')
+    trackedInsert(ydoc, blockText(p1), 5, ' AI', { author: 'AI' })
+    const chars = rawChars(blockText(p1)).slice(0, 5)
+    addComment(ydoc, { ids: chars, quote: 'First', blockId: 'p1' }, 'Me', 'Keep me')
+
+    editor = new Editor({
+      element: document.createElement('div'),
+      extensions: editorExtensions({ ydoc, docId: 'test', user: () => ({ author: 'Me', tracking: false }), placeholder: '' }),
+    })
+
+    // Move p2 (index 1) above p1 (index 0)
+    const p2Pos = editor.state.doc.child(0).nodeSize
+    expect(moveBlock(editor.view, p2Pos, -1)).toBe(true)
+    await flush()
+
+    expect(listChanges(ydoc)).toHaveLength(1)
+    expect(listChanges(ydoc)[0]!.inserted).toBe(' AI')
+    expect(listComments(ydoc)[0]!.orphaned).toBe(false)
     ydoc.destroy()
   })
 })

@@ -547,15 +547,19 @@ export const Tracked = Extension.create<TrackedOptions>({
               const end = $b.depth >= 1 ? $b.after(1) : Math.min(oldSize, b)
               if (end > start) spans.push([start, end])
             }
-            if (move) pushBlockSpan(move.from, move.to)
-            tr.mapping.maps.forEach((map, i) => {
-              const prev = tr.mapping.slice(0, i).invert()
-              map.forEach((oldStart, oldEnd) => {
-                const a = prev.map(oldStart, -1)
-                const b = prev.map(oldEnd, 1)
-                pushBlockSpan(Math.min(a, b), Math.max(a, b))
+            if (move) {
+              // Moving a block can cause y-prosemirror to recreate displaced sibling blocks with new ids.
+              spans.push([0, oldSize])
+            } else {
+              tr.mapping.maps.forEach((map, i) => {
+                const prev = tr.mapping.slice(0, i).invert()
+                map.forEach((oldStart, oldEnd) => {
+                  const a = prev.map(oldStart, -1)
+                  const b = prev.map(oldEnd, 1)
+                  pushBlockSpan(Math.min(a, b), Math.max(a, b))
+                })
               })
-            })
+            }
             spans.sort((a, b) => a[0] - b[0])
             const merged: [number, number][] = []
             for (const [s, e] of spans) {

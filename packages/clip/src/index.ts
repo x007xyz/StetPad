@@ -168,6 +168,11 @@ const BLOCK_TAGS = new Set([
 ])
 
 const collapse = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim()
+const tagOf = (el: { tagName: string }): string => String(el.tagName).toUpperCase()
+const isBlockChild = (el: { tagName: string }): boolean => {
+  const tag = tagOf(el)
+  return tag !== 'BR' && BLOCK_TAGS.has(tag)
+}
 const blockTextContent = (b: Block): string => b.delta.map((d) => d.insert).join('')
 const para = (s: string): Block => ({ type: 'paragraph', attrs: {}, delta: s ? [{ insert: s }] : [] })
 
@@ -280,6 +285,24 @@ function isHiddenElement(el: any): boolean {
 function takesNoSpace(el: any): boolean {
   if (el.hasAttribute?.('hidden')) return true
   return /(?:^|;)\s*display\s*:\s*none\b/.test(String(el.getAttribute?.('style') ?? '').toLowerCase())
+}
+
+const tableSpan = (value: string | null, max: number): number =>
+  Math.min(max, Number(/^\s*\+?(\d+)/.exec(value ?? '')?.[1] ?? 1))
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function* tableRowGroups(table: any): Generator<Iterable<any>> {
+  let directRows = []
+  for (const child of table.children ?? []) {
+    const tag = tagOf(child)
+    if (tag === 'TR') directRows.push(child)
+    else if (tag === 'THEAD' || tag === 'TBODY' || tag === 'TFOOT') {
+      if (directRows.length) yield directRows
+      directRows = []
+      if (!takesNoSpace(child)) yield child.children
+    }
+  }
+  if (directRows.length) yield directRows
 }
 
 /** Extract TeX source from KaTeX / MathML / MathJax nodes. */
@@ -422,7 +445,10 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
         } else if (MARKS[tag]) {
           inline(child, { ...marks, [MARKS[tag]!]: {} }, delta, preserve)
         } else {
+          const tableBoundary = tag === 'TABLE' || tag === 'TD' || tag === 'TH'
+          if (tableBoundary) pushDelta(delta, ' ', marks, preserve)
           inline(child, marks, delta, preserve)
+          if (tableBoundary) pushDelta(delta, ' ', marks, preserve)
         }
       }
     }
@@ -443,18 +469,44 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
     return merged
   }
 
-  const push = (type: string, attrs: Record<string, unknown>, node: unknown, stripPrefix?: RegExp): void => {
+  const push = (type: string, attrs: Record<string, unknown>, node: unknown, stripPrefix?: RegExp): boolean => {
     const delta: InlineDelta[] = []
     inline(node, {}, delta)
-    let t = trimmed(delta)
-    if (stripPrefix) t = stripLeadingPrefix(t, stripPrefix)
-    if (t.length) out.push({ type, attrs, delta: t })
+    const text = trimmed(delta)
+    const cleaned = stripPrefix ? stripLeadingPrefix(text, stripPrefix) : text
+    if (cleaned.length) out.push({ type, attrs, delta: cleaned })
+    return text.length > 0
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const hasBlockChild = (el: any): boolean =>
+  const hasBlockChild = (el: any): boolean => [...(el.children ?? [])].some(isBlockChild)
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const quote = (el: any, aside: boolean): void => {
+    const isCallout = aside || CALLOUT_PREFIX.test(String(el.textContent ?? '').trim())
+    const type = isCallout ? 'callout' : 'quote'
+    let prefix = isCallout ? CALLOUT_PREFIX : undefined
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    [...(el.children ?? [])].some((c: any) => BLOCK_TAGS.has(String(c.tagName).toUpperCase()) && String(c.tagName).toUpperCase() !== 'BR')
+    let run: any[] = []
+    const emit = (node: unknown): void => {
+      if (push(type, {}, node, prefix) && !aside) prefix = undefined
+    }
+    const flush = (): void => {
+      if (!run.length) return
+      emit({ childNodes: run })
+      run = []
+    }
+    for (const child of el.childNodes ?? []) {
+      if (child.nodeType === 1 && isHiddenElement(child)) continue
+      if (child.nodeType === 1 && isBlockChild(child)) {
+        flush()
+        emit(child)
+      } else {
+        run.push(child)
+      }
+    }
+    flush()
+  }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const list = (el: any, ordered: boolean, indent: number): void => {
@@ -467,11 +519,61 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
       const box = clone.querySelector('input[type=checkbox]')
       if (box) push('taskItem', { checked: box.hasAttribute('checked'), indent }, clone)
       else push(ordered ? 'orderedItem' : 'bulletItem', { indent }, clone)
-      for (const nested of li.children ?? []) {
-        const t = String(nested.tagName).toUpperCase()
-        if (t === 'UL' || t === 'OL') list(nested, t === 'OL', Math.min(indent + 1, opts.markdown ? 6 : 4))
+      nestedLists(li, Math.min(indent + 1, opts.markdown ? 6 : 4))
+    }
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const nestedLists = (el: any, indent: number): void => {
+    for (const child of el.children ?? []) {
+      if (isHiddenElement(child)) continue
+      const tag = tagOf(child)
+      if (tag === 'UL' || tag === 'OL') list(child, tag === 'OL', indent)
+      else nestedLists(child, indent)
+    }
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const readTableRows = (el: any): string[][] => {
+    const rows: string[][] = []
+    let widest = 0
+    for (const group of tableRowGroups(el)) {
+      const occupiedUntil = new Map<number, number>()
+      let rowIndex = 0
+      for (const tr of group) {
+        if (tagOf(tr) !== 'TR' || takesNoSpace(tr)) continue
+        const row: string[] = []
+        for (const [column, end] of occupiedUntil) {
+          if (end <= rowIndex) occupiedUntil.delete(column)
+          else row[column] = ''
+        }
+        let column = 0
+        for (const cell of tr.children ?? []) {
+          const tag = tagOf(cell)
+          if ((tag !== 'TH' && tag !== 'TD') || takesNoSpace(cell)) continue
+          while (occupiedUntil.has(column)) column++
+          const width = tableSpan(cell.getAttribute('colspan'), 1000) || 1
+          const height = tableSpan(cell.getAttribute('rowspan'), 65534)
+          const delta: InlineDelta[] = []
+          if (!isHiddenElement(cell)) inline(cell, {}, delta)
+          row[column] = collapse(delta.map((d) => d.insert).join(''))
+          for (let offset = 0; offset < width; offset++) {
+            if (offset) row[column + offset] = ''
+            if (height !== 1) {
+              const slot = column + offset
+              occupiedUntil.set(slot, Math.max(occupiedUntil.get(slot) ?? 0, height ? rowIndex + height : Infinity))
+            }
+          }
+          column += width
+        }
+        if (row.length && !isHiddenElement(tr)) {
+          rows.push(row)
+          widest = Math.max(widest, row.length)
+        }
+        rowIndex++
       }
     }
+    return rows.map((row) => Array.from({ length: widest }, (_, column) => row[column] ?? ''))
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -501,27 +603,9 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
       if (/^H[1-6]$/.test(tag)) push('heading', { level: Math.min(Number(tag[1]), 3) }, node)
       else if (tag === 'UL' || tag === 'OL') list(node, tag === 'OL', 0)
       else if (tag === 'ASIDE' || node.hasAttribute?.('data-callout') || hasClass(node, 'callout')) {
-        if (hasBlockChild(node)) {
-          for (const c of node.children ?? []) {
-            if (!isHiddenElement(c)) push('callout', {}, c, CALLOUT_PREFIX)
-          }
-        } else {
-          push('callout', {}, node, CALLOUT_PREFIX)
-        }
+        quote(node, true)
       } else if (tag === 'BLOCKQUOTE') {
-        const rawText = String(node.textContent ?? '').trim()
-        const isCallout = CALLOUT_PREFIX.test(rawText)
-        const targetType = isCallout ? 'callout' : 'quote'
-        if (hasBlockChild(node)) {
-          let first = true
-          for (const c of node.children ?? []) {
-            if (isHiddenElement(c)) continue
-            push(targetType, {}, c, isCallout && first ? CALLOUT_PREFIX : undefined)
-            first = false
-          }
-        } else {
-          push(targetType, {}, node, isCallout ? CALLOUT_PREFIX : undefined)
-        }
+        quote(node, false)
       } else if (tag === 'PRE') {
         const code = node.querySelector('code')
         const lang = codeLangOf(node, code)
@@ -544,17 +628,7 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
         else if (media) out.push(media)
         else walk(node)
       } else if (tag === 'TABLE') {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const rows = [...node.querySelectorAll('tr')]
-          .filter((tr: any) => !isHiddenElement(tr))
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          .map((tr: any) => [...tr.querySelectorAll('th,td')].filter((c: any) => !takesNoSpace(c)).map((c: any) => {
-            if (isHiddenElement(c)) return ''
-            const delta: InlineDelta[] = []
-            inline(c, {}, delta)
-            return collapse(delta.map((d) => d.insert).join(''))
-          }))
-          .filter((r) => r.length)
+        const rows = readTableRows(node)
         if (rows.length) out.push({ type: 'table', attrs: { rows: JSON.stringify(rows) }, delta: [] })
       } else if (tag === 'P' || !hasBlockChild(node)) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -21,6 +21,37 @@ describe('@stetpad/clip domToBlocks', () => {
     ])
   })
 
+  it.each([
+    [
+      'colspan',
+      '<tr><th colspan="2">Name</th><th>Quantity</th></tr><tr><td>First</td><td>Last</td><td>3</td></tr>',
+      [['Name', '', 'Quantity'], ['First', 'Last', '3']],
+    ],
+    [
+      'rowspan',
+      '<tr><td rowspan="2">Account</td><td>Status</td></tr><tr><td>Active</td></tr>',
+      [['Account', 'Status'], ['', 'Active']],
+    ],
+    [
+      'combined spans',
+      '<tbody><tr><td>First</td><td colspan="2" rowspan="0">Middle</td><td>Last</td></tr><tr><td>Next</td><td>End</td></tr><tr></tr></tbody><tbody><tr><td>Another group</td></tr></tbody>',
+      [['First', 'Middle', '', 'Last'], ['Next', '', '', 'End'], ['', '', '', ''], ['Another group', '', '', '']],
+    ],
+  ])('keeps cells in the right columns with %s', (_name, html, rows) => {
+    expect(parse(`<table>${html}</table>`)).toEqual([{ type: 'table', attrs: { rows: JSON.stringify(rows) }, delta: [] }])
+  })
+
+  it('pads the header to preserve columns when a spanned body row is wider', () => {
+    const blocks = parse('<table><tr><th>Header</th></tr><tr><td colspan="2">Name</td><td>Quantity</td></tr></table>')
+    expect(blocks).toEqual([{ type: 'table', attrs: { rows: JSON.stringify([['Header', '', ''], ['Name', '', 'Quantity']]) }, delta: [] }])
+    expect(blocksToMarkdown(blocks)).toBe('| Header |  |  |\n| --- | --- | --- |\n| Name |  | Quantity |\n')
+  })
+
+  it('keeps nested table cell text distinct within its outer cell', () => {
+    const blocks = parse('<table><tr><td>A<table><tr><td>x</td><td>y</td></tr></table></td><td>B</td></tr></table>')
+    expect(blocks).toEqual([{ type: 'table', attrs: { rows: JSON.stringify([['A x y', 'B']]) }, delta: [] }])
+  })
+
   it('drops hidden and executable content from code while preserving whitespace', () => {
     expect(parse('<pre><code>  Visible<br><span hidden>HIDDEN</span><script>SECRET_SCRIPT</script><style>SECRET_STYLE</style>tail</code></pre>')).toEqual([
       { type: 'codeBlock', attrs: { language: '' }, delta: [{ insert: '  Visible\ntail' }] },
@@ -37,6 +68,15 @@ describe('@stetpad/clip domToBlocks', () => {
   it('indents nested ordered Markdown by the parent marker width', () => {
     const blocks = parse('<ol><li>a<ol><li>a1</li></ol></li><li>b</li></ol>')
     expect(blocksToMarkdown(blocks)).toBe('1. a\n   1. a1\n2. b\n')
+  })
+
+  it('keeps wrapped nested lists in order without repeating descendant items', () => {
+    expect(parse('<ul><li>Parent<div><ul><li>Child<section><ol><li>Grandchild</li></ol></section></li></ul></div><ol><li>Second child</li></ol><div hidden><ul><li>Hidden child</li></ul></div></li></ul>')).toEqual([
+      { type: 'bulletItem', attrs: { indent: 0 }, delta: [{ insert: 'Parent' }] },
+      { type: 'bulletItem', attrs: { indent: 1 }, delta: [{ insert: 'Child' }] },
+      { type: 'orderedItem', attrs: { indent: 2 }, delta: [{ insert: 'Grandchild' }] },
+      { type: 'orderedItem', attrs: { indent: 1 }, delta: [{ insert: 'Second child' }] },
+    ])
   })
 
   it('converts headings, inline formatting, nested lists, tasks, and tables', () => {
@@ -119,6 +159,18 @@ describe('@stetpad/clip domToBlocks', () => {
       { type: 'callout', attrs: {}, delta: [{ insert: 'Remember this' }] },
       { type: 'callout', attrs: {}, delta: [{ insert: 'Watch out' }] },
       { type: 'paragraph', attrs: {}, delta: [{ insert: 'Visible text' }] },
+    ])
+  })
+
+  it.each([
+    ['blockquote', '', 'quote'],
+    ['blockquote', '[!NOTE] ', 'callout'],
+    ['aside', '', 'callout'],
+  ])('keeps mixed text and inline marks in %s (%s)', (tag, prefix, type) => {
+    expect(parse(`<${tag}>${prefix}Before <strong>bold</strong><p hidden>Hidden</p><p>Middle</p>After <a href="https://example.com">link</a></${tag}>`)).toEqual([
+      { type, attrs: {}, delta: [{ insert: 'Before ' }, { insert: 'bold', attributes: { bold: {} } }] },
+      { type, attrs: {}, delta: [{ insert: 'Middle' }] },
+      { type, attrs: {}, delta: [{ insert: 'After ' }, { insert: 'link', attributes: { link: { href: 'https://example.com' } } }] },
     ])
   })
 

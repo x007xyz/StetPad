@@ -47,6 +47,11 @@ describe('@stetpad/clip domToBlocks', () => {
     expect(blocksToMarkdown(blocks)).toBe('| Header |  |  |\n| --- | --- | --- |\n| Name |  | Quantity |\n')
   })
 
+  it('keeps nested table cell text distinct within its outer cell', () => {
+    const blocks = parse('<table><tr><td>A<table><tr><td>x</td><td>y</td></tr></table></td><td>B</td></tr></table>')
+    expect(blocks).toEqual([{ type: 'table', attrs: { rows: JSON.stringify([['A x y', 'B']]) }, delta: [] }])
+  })
+
   it('drops hidden and executable content from code while preserving whitespace', () => {
     expect(parse('<pre><code>  Visible<br><span hidden>HIDDEN</span><script>SECRET_SCRIPT</script><style>SECRET_STYLE</style>tail</code></pre>')).toEqual([
       { type: 'codeBlock', attrs: { language: '' }, delta: [{ insert: '  Visible\ntail' }] },

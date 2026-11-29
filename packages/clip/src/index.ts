@@ -445,7 +445,10 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
         } else if (MARKS[tag]) {
           inline(child, { ...marks, [MARKS[tag]!]: {} }, delta, preserve)
         } else {
+          const tableBoundary = tag === 'TABLE' || tag === 'TD' || tag === 'TH'
+          if (tableBoundary) pushDelta(delta, ' ', marks, preserve)
           inline(child, marks, delta, preserve)
+          if (tableBoundary) pushDelta(delta, ' ', marks, preserve)
         }
       }
     }

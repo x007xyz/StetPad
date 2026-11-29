@@ -213,33 +213,51 @@ export const InlineMath = Mark.create({
   },
 
   addProseMirrorPlugins() {
-    type MathPluginState = { hasMath: boolean; decos: DecorationSet }
-    const build = (state: EditorState): MathPluginState => {
-      const decos = decorate(state)
-      return { hasMath: decos !== DecorationSet.empty, decos }
+    type MathPluginState = { hasMath: boolean; version: number }
+    const hasMathInDoc = (doc: PMNode): boolean => {
+      let found = false
+      doc.descendants((node) => {
+        if (found) return false
+        if (node.isText && node.marks.some((m) => m.type.name === 'math')) {
+          found = true
+          return false
+        }
+        return true
+      })
+      return found
     }
     const mathKey = new PluginKey<MathPluginState>('inlineMath')
+    let cachedVersion = -1
+    let cachedDecos = DecorationSet.empty
     return [
       new Plugin<MathPluginState>({
         key: mathKey,
         state: {
-          init: (_, state) => build(state),
+          init: (_, state) => ({ hasMath: hasMathInDoc(state.doc), version: 0 }),
           apply(tr, prev, oldState, newState) {
             if (!prev.hasMath) {
               if (!tr.docChanged) return prev
               if (!trTouchesMark(tr, oldState.doc, newState.doc, 'math')) return prev
-              return build(newState)
+              return { hasMath: hasMathInDoc(newState.doc), version: prev.version + 1 }
             }
             if (!tr.docChanged && !tr.getMeta('tracked$')) {
               const oldIn = !!mathRunAtSelection(oldState.doc, oldState.selection.from, oldState.selection.to)
               const newIn = !!mathRunAtSelection(newState.doc, newState.selection.from, newState.selection.to)
               if (!oldIn && !newIn) return prev
             }
-            return build(newState)
+            return { hasMath: tr.docChanged ? hasMathInDoc(newState.doc) : true, version: prev.version + 1 }
           },
         },
         props: {
-          decorations: (state) => mathKey.getState(state)?.decos ?? DecorationSet.empty,
+          decorations(state) {
+            const ps = mathKey.getState(state)
+            if (!ps || !ps.hasMath) return DecorationSet.empty
+            if (cachedVersion !== ps.version) {
+              cachedVersion = ps.version
+              cachedDecos = decorate(state)
+            }
+            return cachedDecos
+          },
         },
       }),
       previewPlugin,

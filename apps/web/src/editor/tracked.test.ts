@@ -2,7 +2,7 @@
 import { Editor } from '@tiptap/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
-import { addComment, blockText, content, insertBlock, listChanges, listComments, rawChars, trackedInsert } from '@stetpad/crdt'
+import { addComment, blockText, content, insertBlock, listChanges, listComments, rawChars, trackedDelete, trackedInsert } from '@stetpad/crdt'
 import { editorExtensions } from './extensions'
 import { moveBlock } from './schema'
 import { walk, walkRange } from './tracked'
@@ -135,6 +135,28 @@ describe('tracked editor range walks and typing behavior', () => {
     expect(listChanges(ydoc)).toHaveLength(1)
     expect(listChanges(ydoc)[0]!.inserted).toBe(' AI')
     expect(listComments(ydoc)[0]!.orphaned).toBe(false)
+    ydoc.destroy()
+  })
+
+  it('omits pending tracked deletions from rendered inline math widgets', () => {
+    const ydoc = new Y.Doc()
+    const p = insertBlock(ydoc, 0, 'p1', 'Formula: ')
+    blockText(p).insert(9, 'a+b', { math: true })
+    trackedDelete(ydoc, blockText(p), 10, 2, { author: 'AI' }) // delete '+b'
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    editor = new Editor({
+      element: host,
+      extensions: editorExtensions({ ydoc, docId: 'test', user: () => ({ author: 'Me', tracking: false }), placeholder: '' }),
+    })
+
+    const mathEl = host.querySelector('.math-view')
+    expect(mathEl).not.toBeNull()
+    expect(mathEl!.textContent).toContain('a')
+    expect(mathEl!.textContent).not.toContain('b')
+
+    host.remove()
     ydoc.destroy()
   })
 })

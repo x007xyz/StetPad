@@ -35,10 +35,16 @@ describe('@stetpad/clip domToBlocks', () => {
     [
       'combined spans',
       '<tbody><tr><td>First</td><td colspan="2" rowspan="0">Middle</td><td>Last</td></tr><tr><td>Next</td><td>End</td></tr><tr></tr></tbody><tbody><tr><td>Another group</td></tr></tbody>',
-      [['First', 'Middle', '', 'Last'], ['Next', '', '', 'End'], ['', '', ''], ['Another group']],
+      [['First', 'Middle', '', 'Last'], ['Next', '', '', 'End'], ['', '', '', ''], ['Another group', '', '', '']],
     ],
   ])('keeps cells in the right columns with %s', (_name, html, rows) => {
     expect(parse(`<table>${html}</table>`)).toEqual([{ type: 'table', attrs: { rows: JSON.stringify(rows) }, delta: [] }])
+  })
+
+  it('pads the header to preserve columns when a spanned body row is wider', () => {
+    const blocks = parse('<table><tr><th>Header</th></tr><tr><td colspan="2">Name</td><td>Quantity</td></tr></table>')
+    expect(blocks).toEqual([{ type: 'table', attrs: { rows: JSON.stringify([['Header', '', ''], ['Name', '', 'Quantity']]) }, delta: [] }])
+    expect(blocksToMarkdown(blocks)).toBe('| Header |  |  |\n| --- | --- | --- |\n| Name |  | Quantity |\n')
   })
 
   it('drops hidden and executable content from code while preserving whitespace', () => {

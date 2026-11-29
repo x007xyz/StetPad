@@ -533,6 +533,7 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const readTableRows = (el: any): string[][] => {
     const rows: string[][] = []
+    let widest = 0
     for (const group of tableRowGroups(el)) {
       const occupiedUntil = new Map<number, number>()
       let rowIndex = 0
@@ -562,11 +563,14 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
           }
           column += width
         }
-        if (row.length && !isHiddenElement(tr)) rows.push(Array.from(row, (cell) => cell ?? ''))
+        if (row.length && !isHiddenElement(tr)) {
+          rows.push(row)
+          widest = Math.max(widest, row.length)
+        }
         rowIndex++
       }
     }
-    return rows
+    return rows.map((row) => Array.from({ length: widest }, (_, column) => row[column] ?? ''))
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

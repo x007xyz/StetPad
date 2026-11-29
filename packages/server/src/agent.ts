@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import type { Collab } from './collab'
 import type { Store } from './db'
-import { listModels, resolveModel, type ModelScope } from './models'
+import { configuredModelKeys, listModels, resolveModel, type ModelScope } from './models'
 import { WRITING_RULES } from './prompts/writing'
 import { DocTools } from './tools'
 
@@ -102,6 +102,22 @@ export const PRESETS: Record<string, { label: string; instruction: string }> = {
 
 const LIMITS = { quick: 8, chat: 40 }
 
+function runErrorMessage(err: unknown, keys: readonly string[]): string {
+  let message = err instanceof Error ? err.message : String(err)
+  for (const key of keys) message = message.replaceAll(key, '[REDACTED]')
+  message = message
+    .replace(/\bBearer\s+[a-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:x[-_])?api[-_ ]?key["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&"'<>]+)/gi, 'API key: [REDACTED]')
+    .replace(/\bsk-[a-z0-9._-]+/gi, '[REDACTED]')
+    .trim()
+  return message.length > 500 ? message.slice(0, 500) + '…' : message || '运行出错。'
+}
+
+function runSummary(summary: string, status: string, error: string): string {
+  const text = summary.trim()
+  return error ? [text, error].filter(Boolean).join('\n\n') : text || (status === 'cancelled' ? '已取消。' : '')
+}
+
 export class AgentRuntime {
   private live = new Map<string, { emitter: EventEmitter; abort: AbortController; seq: number }>()
   private busy = new Map<string, string>() // documentId -> runId
@@ -186,7 +202,7 @@ export class AgentRuntime {
           // No usable fallback: run with the one model.
         }
       }
-      void this.execute(runId, req, models, state.abort.signal, emit, () => chain).finally(() => {
+      void this.execute(runId, req, models, configuredModelKeys(keys), state.abort.signal, emit, () => chain).finally(() => {
         this.live.delete(runId)
         this.busy.delete(req.documentId)
         state.emitter.removeAllListeners()
@@ -202,12 +218,14 @@ export class AgentRuntime {
     runId: string,
     req: RunRequest,
     models: { id: string; model: LanguageModel }[],
+    keys: readonly string[],
     signal: AbortSignal,
     emit: (type: string, payload?: unknown) => void,
     flushed: () => Promise<void>,
   ): Promise<void> {
     let status = 'done'
     let summary = ''
+    let error = ''
     const usage = { inputTokens: 0, outputTokens: 0 }
     const spend = (u: { inputTokens?: number; outputTokens?: number }): void => {
       usage.inputTokens += u.inputTokens ?? 0
@@ -430,7 +448,7 @@ export class AgentRuntime {
 
       const messages: ModelMessage[] = []
       // Earlier turns in this document, so "make it shorter" has something to refer to.
-      const history = (await this.store.listRuns(req.documentId, 30, req.chatId ?? null)).filter((r) => r.id !== runId && r.summary)
+      const history = (await this.store.listRuns(req.documentId, 30, req.chatId ?? null)).filter((r) => r.id !== runId && r.status !== 'error' && r.summary)
       // Older turns are folded into one note; the last few are kept verbatim.
       const old = history.slice(0, -4)
       if (old.length) {
@@ -464,6 +482,7 @@ export class AgentRuntime {
             stopWhen: stepCountIs(req.selection ? LIMITS.quick : LIMITS.chat),
             abortSignal: signal,
             maxRetries: 2,
+            onError: () => {},
             telemetry: { functionId: 'agent-run' },
           })
           for await (const part of result.fullStream) {
@@ -486,18 +505,19 @@ export class AgentRuntime {
           // Retry on the other model only if nothing has been written yet.
           const next = models[attempt + 1]
           if (signal.aborted || edits > 0 || summary || !next) throw err
-          emit('run.fallback', { from: active.id, to: next.id, reason: err instanceof Error ? err.message : String(err) })
+          emit('run.fallback', { from: active.id, to: next.id, reason: runErrorMessage(err, keys) })
         }
       }
     } catch (err) {
       if (signal.aborted) status = 'cancelled'
       else {
         status = 'error'
-        emit('run.error', { message: err instanceof Error ? err.message : String(err) })
+        error = runErrorMessage(err, keys)
+        emit('run.error', { message: error })
       }
     } finally {
       await handle?.close().catch(() => {})
-      const text = summary.trim() || (status === 'cancelled' ? '已取消。' : status === 'error' ? '运行出错。' : '')
+      const text = runSummary(summary, status, error)
       await this.store.finishRun(runId, status, text, usage).catch(() => {})
       if (usage.inputTokens + usage.outputTokens > 0) await this.store.addUsage(req.userId, usedModel, usage.inputTokens, usage.outputTokens).catch(() => {})
       emit('run.finished', { status, summary: text, usage, model: usedModel })
@@ -541,7 +561,7 @@ export class AgentRuntime {
         chain = chain.then(() => this.store.addEvent(runId, e.seq, type, payload)).catch((err) => console.error('addEvent failed', err))
         state.emitter.emit('event', e)
       }
-      void this.executeFolder(runId, req, docs.map((d) => ({ id: d.id, title: d.title })), model, state.abort.signal, emit, () => chain).finally(() => {
+      void this.executeFolder(runId, req, docs.map((d) => ({ id: d.id, title: d.title })), model, configuredModelKeys(keys), state.abort.signal, emit, () => chain).finally(() => {
         this.live.delete(runId)
         release()
         state.emitter.removeAllListeners()
@@ -558,12 +578,14 @@ export class AgentRuntime {
     req: { folderId: string; userId: string; instruction: string; modelId: string; context?: ContextRef[] },
     docList: { id: string; title: string }[],
     model: LanguageModel,
+    keys: readonly string[],
     signal: AbortSignal,
     emit: (type: string, payload?: unknown) => void,
     flushed: () => Promise<void>,
   ): Promise<void> {
     let status = 'done'
     let summary = ''
+    let error = ''
     const usage = { inputTokens: 0, outputTokens: 0 }
     const handles: Awaited<ReturnType<Collab['open']>>[] = []
     const tools = new Map<string, DocTools>()
@@ -689,7 +711,7 @@ export class AgentRuntime {
           : `\nThe folder is long (${total} characters). Documents and outlines:\n` + outlines.map(({ d, o }) => `\n## "${d.title}" (doc_id=${d.id}, ${o.words} chars, ${o.blocks} blocks)\n${o.outline}`).join('\n') + '\n\nRead the parts you need with read_blocks.')
 
       const messages: ModelMessage[] = []
-      const history = (await this.store.listRuns(AgentRuntime.folderKey(req.folderId), 30)).filter((r) => r.id !== runId && r.summary)
+      const history = (await this.store.listRuns(AgentRuntime.folderKey(req.folderId), 30)).filter((r) => r.id !== runId && r.status !== 'error' && r.summary)
       for (const r of history.slice(-4)) {
         messages.push({ role: 'user', content: r.instruction })
         messages.push({ role: 'assistant', content: r.summary! })
@@ -706,6 +728,7 @@ export class AgentRuntime {
         stopWhen: stepCountIs(LIMITS.chat),
         abortSignal: signal,
         maxRetries: 2,
+        onError: () => {},
         telemetry: { functionId: 'agent-run-folder' },
       })
       for await (const part of result.fullStream) {
@@ -728,11 +751,12 @@ export class AgentRuntime {
       if (signal.aborted) status = 'cancelled'
       else {
         status = 'error'
-        emit('run.error', { message: err instanceof Error ? err.message : String(err) })
+        error = runErrorMessage(err, keys)
+        emit('run.error', { message: error })
       }
     } finally {
       for (const h of handles) await h.close().catch(() => {})
-      const text = summary.trim() || (status === 'cancelled' ? '已取消。' : status === 'error' ? '运行出错。' : '')
+      const text = runSummary(summary, status, error)
       await this.store.finishRun(runId, status, text, usage).catch(() => {})
       if (usage.inputTokens + usage.outputTokens > 0) await this.store.addUsage(req.userId, req.modelId, usage.inputTokens, usage.outputTokens).catch(() => {})
       emit('run.finished', { status, summary: text, usage, model: req.modelId })

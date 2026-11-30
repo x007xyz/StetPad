@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { startServer, type RunningServer } from '../src'
+import { AssetFiles } from '../src/assets'
 
 let server: RunningServer
 let dir: string
@@ -84,5 +85,30 @@ it('exports documents without images and tolerates missing uploaded images', asy
     const res = await call(`/api/docs/${id}/export?format=html`)
     expect(res.status).toBe(200)
     expect(await res.text()).toContain('<!doctype html>')
+  }
+})
+
+it('reads a shared local asset once per HTML export and embeds every reference', async () => {
+  const owner = await create([])
+  const uploaded = await call(`/api/docs/${owner}/assets`, {
+    method: 'POST', headers: { 'content-type': 'image/png' }, body: png,
+  })
+  expect(uploaded.status).toBe(200)
+  const { id: assetId, url } = await uploaded.json()
+  const id = await create([image(url), image(url), image(url)])
+  const data = `data:image/png;base64,${png.toString('base64')}`
+  const read = vi.spyOn(AssetFiles.prototype, 'readBytes')
+  try {
+    for (const method of ['GET', 'POST']) {
+      read.mockClear()
+      const res = await call(`/api/docs/${id}/export?format=html`, method === 'GET' ? {} : {
+        method, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ format: 'html' }),
+      })
+      expect(res.status).toBe(200)
+      expect((await res.text()).split(`src="${data}"`)).toHaveLength(4)
+      expect(read).toHaveBeenCalledExactlyOnceWith(assetId)
+    }
+  } finally {
+    read.mockRestore()
   }
 })

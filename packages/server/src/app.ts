@@ -1187,16 +1187,23 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (format === 'md') return c.text(blocksToMarkdown(blocks))
     if (format === 'html') {
       const { svg } = await prepareRenders(blocks, clientSvgs, { png: false, cache: renderCache.forDoc(doc.id) })
+      let dataUris: Map<string, Promise<string | null>> | undefined
       const embedded = await Promise.all(blocks.map(async (block) => {
         const key = block.type === 'image' ? 'src'
           : block.type === 'drawio' ? 'preview'
             : block.type === 'linkCard' ? 'image'
               : block.type === 'video' ? 'poster' : null
         if (!key) return block
-        const asset = await readAsset(String(block.attrs[key] ?? ''))
-        if (!asset || !IMAGE_TYPES.has(asset.mime)) return block
-        const src = `data:${asset.mime};base64,${Buffer.from(asset.data).toString('base64')}`
-        return { ...block, attrs: { ...block.attrs, [key]: src } }
+        const src = String(block.attrs[key] ?? '')
+        dataUris ??= new Map()
+        let pending = dataUris.get(src)
+        if (!pending) {
+          pending = readAsset(src).then((asset) => asset && IMAGE_TYPES.has(asset.mime)
+            ? `data:${asset.mime};base64,${Buffer.from(asset.data).toString('base64')}` : null)
+          dataUris.set(src, pending)
+        }
+        const dataUri = await pending
+        return dataUri ? { ...block, attrs: { ...block.attrs, [key]: dataUri } } : block
       }))
       return c.html(blocksToHtml(embedded, doc.title, { renders: svg }))
     }

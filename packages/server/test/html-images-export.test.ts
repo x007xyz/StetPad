@@ -53,6 +53,31 @@ it('embeds uploaded images in GET and POST HTML exports without changing Markdow
   expect(await (await call(`/api/docs/${id}/export?format=md`)).text()).toContain(url)
 })
 
+it('embeds uploaded draw.io previews, link card thumbnails and video posters in HTML', async () => {
+  const owner = await create([])
+  const uploaded = await call(`/api/docs/${owner}/assets`, {
+    method: 'POST', headers: { 'content-type': 'image/png' }, body: png,
+  })
+  expect(uploaded.status).toBe(200)
+  const { url } = await uploaded.json()
+  const id = await create([
+    { type: 'drawio', attrs: { xml: '<mxGraphModel/>', preview: url, caption: 'Diagram' }, delta: [] },
+    { type: 'linkCard', attrs: { url: 'https://example.com', image: url }, delta: [] },
+    { type: 'video', attrs: { kind: 'file', src: '/files/video', poster: url }, delta: [] },
+  ])
+  const data = `data:image/png;base64,${png.toString('base64')}`
+  for (const method of ['GET', 'POST']) {
+    const res = await call(`/api/docs/${id}/export?format=html`, method === 'GET' ? {} : {
+      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ format: 'html' }),
+    })
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    expect(html).toContain(`<img src="${data}" alt="Diagram">`)
+    expect(html).toContain(`<img src="${data}" alt="">`)
+    expect(html).toContain(`poster="${data}" src="/files/video"`)
+  }
+})
+
 it('exports documents without images and tolerates missing uploaded images', async () => {
   for (const blocks of [[], [image('/files/missing')]]) {
     const id = await create(blocks)

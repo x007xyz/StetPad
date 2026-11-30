@@ -789,6 +789,8 @@ export function humanSize(bytes: number): string {
 }
 const FILE_SRC = /^\/files\/[\w-]+$/
 const WEB_URL = /^https?:\/\//i
+const DATA_IMAGE_SRC = /^data:image\/(?:png|jpeg|gif|webp|svg\+xml);base64,/i
+const isLocalImageSrc = (src: string): boolean => FILE_SRC.test(src) || DATA_IMAGE_SRC.test(src)
 
 const figure = (inner: string, caption: string): string =>
   `<figure>${inner}${caption ? `<figcaption>${esc(caption)}</figcaption>` : ''}</figure>`
@@ -848,7 +850,7 @@ export function blocksToHtml(input: Block[], title: string, opts: HtmlOptions = 
         if (player) body.push(figure(`<iframe src="${esc(player)}" title="${t}" allowfullscreen></iframe>`, caption))
         else if (!embed && (/^\/files\/[\w-]+$/.test(src) || /^https:/i.test(src))) {
           const poster = String(b.attrs.poster ?? '')
-          const posterAttr = /^\/files\/[\w-]+$/.test(poster) ? ` poster="${esc(poster)}"` : ''
+          const posterAttr = isLocalImageSrc(poster) ? ` poster="${esc(poster)}"` : ''
           const captions = String(b.attrs.captions ?? '')
           const track = /^\/files\/[\w-]+$/.test(captions) ? `<track kind="subtitles" src="${esc(captions)}" srclang="zh" label="字幕" default>` : ''
           body.push(figure(`<video controls${posterAttr} src="${esc(src)}" title="${t}">${track}</video>`, caption))
@@ -859,7 +861,7 @@ export function blocksToHtml(input: Block[], title: string, opts: HtmlOptions = 
       case 'drawio': {
         const preview = String(b.attrs.preview ?? '')
         const caption = String(b.attrs.caption ?? '')
-        if (preview && isSafeSrc(preview)) body.push(figure(`<img src="${esc(preview)}" alt="${esc(caption || 'draw.io')}">`, caption))
+        if (isSafeSrc(preview) || DATA_IMAGE_SRC.test(preview)) body.push(figure(`<img src="${esc(preview)}" alt="${esc(caption || 'draw.io')}">`, caption))
         else body.push(`<p>[draw.io 图]${caption ? ' ' + esc(caption) : ''}</p>`)
         break
       }
@@ -878,7 +880,7 @@ export function blocksToHtml(input: Block[], title: string, opts: HtmlOptions = 
         const desc = b.attrs.description ? `<span class="link-card-desc">${esc(String(b.attrs.description))}</span>` : ''
         const site = b.attrs.site ? `<small>${esc(String(b.attrs.site))}</small>` : ''
         const image = String(b.attrs.image ?? '')
-        const pic = FILE_SRC.test(image) ? `<img src="${esc(image)}" alt="">` : ''
+        const pic = isLocalImageSrc(image) ? `<img src="${esc(image)}" alt="">` : ''
         if (WEB_URL.test(url)) body.push(`<a class="link-card" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="link-card-body"><strong>${title}</strong>${desc}${site}</span>${pic}</a>`)
         else body.push(`<p>[链接] ${title}</p>`)
         break

@@ -175,16 +175,22 @@ async function executeClip(req: ClipExecutionRequest): Promise<ClipExecutionResu
     docId = created.id
   }
 
+  // The document already exists, so an AI launch failure must not fail the clip.
   let runId: string | undefined
+  let aiError: string | undefined
   if (req.runAiAfterCreate) {
-    const run = await startDocAiRun(profile, docId, {
-      instruction:
-        req.aiInstruction?.trim() ||
-        '请通读这篇剪藏内容，在文首用一段 callout 或列表提炼核心要点摘要（以修订形式插入），并顺手修正明显的网页抓取断句错误，保持原意不变。',
-      modelId: req.modelId || undefined,
-      context: [],
-    })
-    runId = run.runId
+    try {
+      const run = await startDocAiRun(profile, docId, {
+        instruction:
+          req.aiInstruction?.trim() ||
+          '请通读这篇剪藏内容，在文首用一段 callout 或列表提炼核心要点摘要（以修订形式插入），并顺手修正明显的网页抓取断句错误，保持原意不变。',
+        modelId: req.modelId || undefined,
+        context: [],
+      })
+      runId = run.runId
+    } catch (err) {
+      aiError = err instanceof Error ? err.message : String(err)
+    }
   }
 
   return {
@@ -192,6 +198,7 @@ async function executeClip(req: ClipExecutionRequest): Promise<ClipExecutionResu
     docId,
     folderId: req.folderId || undefined,
     runId,
+    aiError,
     uploadedImages,
     skippedImages,
     omittedBlockCount,

@@ -992,12 +992,31 @@ export async function blocksToDocx(input: Block[], title: string, opts: DocxOpti
   }
   const headings = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3]
   const children: (DocxParagraph | DocxTable)[] = []
+  const orderedLists: { level: number; instance: number }[] = []
+  let nextListInstance = 0
+  let previousOrdered: (typeof orderedLists)[number] | undefined
   for (const b of list) {
     const level = Number(b.attrs.indent ?? 0)
+    while (orderedLists.length && orderedLists.at(-1)!.level > level) orderedLists.pop()
+    if (b.type !== 'orderedItem') {
+      if (orderedLists.at(-1)?.level === level) orderedLists.pop()
+      previousOrdered = undefined
+    }
     switch (b.type) {
       case 'heading': children.push(new DocxParagraph({ heading: headings[Number(b.attrs.level ?? 1) - 1], children: runs(b.delta) })); break
       case 'bulletItem': children.push(new DocxParagraph({ bullet: { level }, children: runs(b.delta) })); break
-      case 'orderedItem': children.push(new DocxParagraph({ numbering: { reference: 'ol', level }, children: runs(b.delta) })); break
+      case 'orderedItem': {
+        let ordered = orderedLists.at(-1)
+        if (ordered?.level !== level) {
+          // A direct ordered child uses Word's native multilevel numbering.
+          const instance = previousOrdered?.level === level - 1 ? previousOrdered.instance : nextListInstance++
+          ordered = { level, instance }
+          orderedLists.push(ordered)
+        }
+        children.push(new DocxParagraph({ numbering: { reference: 'ol', level, instance: ordered.instance }, children: runs(b.delta) }))
+        previousOrdered = ordered
+        break
+      }
       case 'taskItem': children.push(new DocxParagraph({ bullet: { level }, children: [new TextRun(b.attrs.checked ? '☑ ' : '☐ '), ...runs(b.delta)] })); break
       case 'quote': case 'callout': children.push(new DocxParagraph({ indent: { left: 480 }, children: runs(b.delta) })); break
       case 'codeBlock': {

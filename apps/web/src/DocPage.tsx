@@ -1,5 +1,5 @@
 import { getLang, t } from './i18n'
-import { addComment, blocks, blockIdOf, changesInBlock, decide, deleteComment, findBlock, footnotesOf, listChanges, listComments, listDecided, decideAndLog, type DecidedChange, projectBlocks, replyToComment, resolveComment, type CommentView, type PendingChange } from '@stetpad/crdt'
+import { addComment, blocks, blockIdOf, changesInBlock, decide, deleteComment, findBlock, listChanges, listComments, listDecided, decideAndLog, type DecidedChange, projectBlocks, replyToComment, resolveComment, revisedFootnotes, type CommentView, type PendingChange } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { Editor } from '@tiptap/core'
 import { editorExtensions, type EditorExtensionOptions } from './editor/extensions'
@@ -272,9 +272,18 @@ export function DocPage({ id }: { id: string }) {
       if (timer) return
       timer = setTimeout(() => {
         timer = null
-        setChanges(listChanges(ydoc))
-        setDecided(listDecided(ydoc))
-        setCommentList(listComments(ydoc))
+        setChanges((prev) => {
+          const next = listChanges(ydoc)
+          return prev.length === 0 && next.length === 0 ? prev : next
+        })
+        setDecided((prev) => {
+          const next = listDecided(ydoc)
+          return prev.length === 0 && next.length === 0 ? prev : next
+        })
+        setCommentList((prev) => {
+          const next = listComments(ydoc)
+          return prev.length === 0 && next.length === 0 ? prev : next
+        })
         setTick((t) => t + 1)
       }, 60)
     }
@@ -606,7 +615,7 @@ export function DocPage({ id }: { id: string }) {
   fnOpenRef.current = openFootnote
   fnLeaveRef.current = leaveFootnote
   fnShortcutRef.current = () => setBubble((cur) => (cur ? { ...cur, footnote: true } : cur))
-  const footnotes = useMemo(() => footnotesOf(projectBlocks(ydoc, 'revised')), [ydoc, tick])
+  const footnotes = useMemo(() => revisedFootnotes(ydoc), [ydoc, tick])
   const submitFootnote = (note: string): void => {
     const ed = editorRef.current
     if (!ed || !addFootnote(ed, note)) return

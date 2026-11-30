@@ -59,6 +59,84 @@ export function elementId(el: Y.XmlElement): CharId {
   return { client: id.client, clock: id.clock }
 }
 
+/** Iterate top-level block elements without allocating an intermediate array. */
+export function forEachBlock(doc: Y.Doc, fn: (el: Y.XmlElement) => void): void {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let item: any = (content(doc) as any)._start
+  while (item) {
+    if (!item.deleted && item.content?.type instanceof Y.XmlElement) {
+      fn(item.content.type)
+    }
+    item = item.right
+  }
+}
+
+/** Iterate text children of a block without allocating an intermediate array. */
+export function forEachBlockText(el: Y.XmlElement, fn: (text: Y.XmlText) => void): void {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let item: any = (el as any)._start
+  while (item) {
+    if (!item.deleted && item.content?.type instanceof Y.XmlText) {
+      fn(item.content.type)
+    }
+    item = item.right
+  }
+}
+
+/** Look up a Y.Item by (client, clock) in O(log N) without throwing on missing ids or GC structs. */
+export function findStoreItem(store: Y.Doc['store'], client: number, clock: number): Y.Item | null {
+  const structs = store.clients.get(client)
+  if (!structs || structs.length === 0) return null
+  const last = structs[structs.length - 1]!
+  if (clock < structs[0]!.id.clock || clock >= last.id.clock + last.length) return null
+  let lo = 0
+  let hi = structs.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const s = structs[mid]!
+    if (clock < s.id.clock) hi = mid - 1
+    else if (clock >= s.id.clock + s.length) lo = mid + 1
+    else return s instanceof Y.Item ? s : null
+  }
+  return null
+}
+
+/** Merged sorted half-open [start, end) intervals per client for O(log R) overlap checks. */
+export type ClientRanges = Map<number, number[]>
+
+/** Build per-client sorted merged intervals from raw [start, end) pairs. */
+export function mergeClientRanges(raw: Map<number, [number, number][]>): ClientRanges {
+  const out: ClientRanges = new Map()
+  for (const [client, pairs] of raw) {
+    pairs.sort((a, b) => a[0] - b[0])
+    const flat: number[] = []
+    for (const [start, end] of pairs) {
+      if (flat.length && start <= flat[flat.length - 1]!) {
+        if (end > flat[flat.length - 1]!) flat[flat.length - 1] = end
+      } else {
+        flat.push(start, end)
+      }
+    }
+    out.set(client, flat)
+  }
+  return out
+}
+
+/** True when [clock, clock + len) for `client` overlaps any interval in `ranges`. */
+export function rangesOverlap(ranges: ClientRanges, client: number, clock: number, len: number): boolean {
+  const intervals = ranges.get(client)
+  if (!intervals || len <= 0) return false
+  const end = clock + len
+  let lo = 0
+  let hi = intervals.length >> 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (intervals[mid * 2 + 1]! <= clock) lo = mid + 1
+    else hi = mid
+  }
+  return lo * 2 < intervals.length && intervals[lo * 2]! < end
+}
+
 export function blocks(doc: Y.Doc): Y.XmlElement[] {
   return content(doc)
     .toArray()

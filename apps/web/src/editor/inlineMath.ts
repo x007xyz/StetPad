@@ -4,6 +4,7 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import katex from 'katex'
+import { trTouchesMark } from './footnotes'
 import { hiddenRanges } from './tracked'
 
 /**
@@ -36,6 +37,35 @@ export function shownSource(state: EditorState, run: MathRun): string {
   }
   if (pos < run.to) out += state.doc.textBetween(pos, run.to)
   return out
+}
+
+/** Find the math run containing [from, to] by inspecting only its enclosing block. */
+function mathRunAtSelection(doc: PMNode, from: number, to: number): MathRun | undefined {
+  const $from = doc.resolve(from)
+  if (from !== to && $from.parent !== doc.resolve(to).parent) return undefined
+  const parent = $from.parent
+  if (!parent.isTextblock) return undefined
+  let offset = $from.start()
+  let run: MathRun | null = null
+  for (let i = 0; i < parent.childCount; i++) {
+    const child = parent.child(i)
+    const start = offset
+    offset += child.nodeSize
+    const isMath = child.isText && child.marks.some((m) => m.type.name === 'math')
+    if (!isMath) {
+      if (run && run.from <= from && to <= run.to) return run
+      run = null
+      continue
+    }
+    if (run && run.to === start) {
+      run.to = offset
+      run.src += child.text ?? ''
+    } else {
+      if (run && run.from <= from && to <= run.to) return run
+      run = { from: start, to: offset, src: child.text ?? '' }
+    }
+  }
+  return run && run.from <= from && to <= run.to ? run : undefined
 }
 
 /** Maximal runs of math text, in document order. Runs never span two blocks. */
@@ -123,7 +153,7 @@ const previewPlugin = new Plugin({
     return {
       update(v) {
         const { from, to } = v.state.selection
-        const run = mathRuns(v.state.doc).find((r) => r.from <= from && to <= r.to)
+        const run = mathRunAtSelection(v.state.doc, from, to)
         if (!run || !v.hasFocus()) {
           pop.hidden = true
           return
@@ -183,11 +213,51 @@ export const InlineMath = Mark.create({
   },
 
   addProseMirrorPlugins() {
+    type MathPluginState = { hasMath: boolean; version: number }
+    const hasMathInDoc = (doc: PMNode): boolean => {
+      let found = false
+      doc.descendants((node) => {
+        if (found) return false
+        if (node.isText && node.marks.some((m) => m.type.name === 'math')) {
+          found = true
+          return false
+        }
+        return true
+      })
+      return found
+    }
+    const mathKey = new PluginKey<MathPluginState>('inlineMath')
+    let cachedVersion = -1
+    let cachedDecos = DecorationSet.empty
     return [
-      new Plugin({
-        key: new PluginKey('inlineMath'),
+      new Plugin<MathPluginState>({
+        key: mathKey,
+        state: {
+          init: (_, state) => ({ hasMath: hasMathInDoc(state.doc), version: 0 }),
+          apply(tr, prev, oldState, newState) {
+            if (!prev.hasMath) {
+              if (!tr.docChanged) return prev
+              if (!trTouchesMark(tr, oldState.doc, newState.doc, 'math')) return prev
+              return { hasMath: hasMathInDoc(newState.doc), version: prev.version + 1 }
+            }
+            if (!tr.docChanged && !tr.getMeta('tracked$')) {
+              const oldIn = !!mathRunAtSelection(oldState.doc, oldState.selection.from, oldState.selection.to)
+              const newIn = !!mathRunAtSelection(newState.doc, newState.selection.from, newState.selection.to)
+              if (!oldIn && !newIn) return prev
+            }
+            return { hasMath: tr.docChanged ? hasMathInDoc(newState.doc) : true, version: prev.version + 1 }
+          },
+        },
         props: {
-          decorations: (state) => decorate(state),
+          decorations(state) {
+            const ps = mathKey.getState(state)
+            if (!ps || !ps.hasMath) return DecorationSet.empty
+            if (cachedVersion !== ps.version) {
+              cachedVersion = ps.version
+              cachedDecos = decorate(state)
+            }
+            return cachedDecos
+          },
         },
       }),
       previewPlugin,

@@ -1116,13 +1116,17 @@ export function DocPage({ id }: { id: string }) {
   }
 
   const doExport = async (format: 'md' | 'html' | 'package' | 'docx' | 'pdf', which: 'revised' | 'original'): Promise<void> => {
-    const name = (meta?.title ?? 'document').replace(/[\\/:*?"<>|]/g, '_')
-    if (format === 'package') return exportPackage()
-    if (format === 'docx') return download(`${name}.docx`, await (await exportPost('docx', which)).blob(), '')
-    if (format === 'html') return download(`${name}.html`, await (await exportPost('html', which)).text(), 'text/html')
-    if (format === 'pdf') return printHtml(await (await exportPost('html', which)).text())
-    const body = await api<string>(`/docs/${id}/export?format=${format}&view=${which}`)
-    download(`${name}.${format}`, body, format === 'md' ? 'text/markdown' : 'text/html')
+    try {
+      if (format === 'package') return await exportPackage()
+      const name = (meta?.title ?? 'document').replace(/[\\/:*?"<>|]/g, '_')
+      if (format === 'docx') return download(`${name}.docx`, await (await exportPost('docx', which)).blob(), '')
+      if (format === 'html') return download(`${name}.html`, await (await exportPost('html', which)).text(), 'text/html')
+      if (format === 'pdf') return printHtml(await (await exportPost('html', which)).text())
+      const body = await api<string>(`/docs/${id}/export?format=md&view=${which}`)
+      download(`${name}.md`, body, 'text/markdown')
+    } catch {
+      workspace?.notify('文档导出失败，请重试。', { error: true })
+    }
   }
 
   // Rows for the side-by-side review: the original against the revision.

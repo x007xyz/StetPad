@@ -1030,8 +1030,11 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     await collab.snapshot(v.document_id, 'before-restore', who)
     const target = (JSON.parse(v.content_json) as VersionContent).revised
     const { blockIds } = await c.req.json<{ blockIds?: string[] }>().catch(() => ({} as { blockIds?: string[] }))
+    const state = blockIds?.length ? null : await store.getVersionState(v.id)
+    const saved = state?.length ? new Y.Doc() : undefined
+    if (state && saved) Y.applyUpdate(saved, state)
     await collab.withDoc(v.document_id, (doc) => {
-      applyBlocks(doc, target, blockIds)
+      applyBlocks(doc, target, blockIds, saved)
     })
     await collab.snapshot(v.document_id, 'restore', who)
     return c.json({ ok: true })

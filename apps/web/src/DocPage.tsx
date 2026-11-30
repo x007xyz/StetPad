@@ -101,6 +101,7 @@ export function DocPage({ id }: { id: string }) {
   const [changes, setChanges] = useState<PendingChange[]>([])
   const [decided, setDecided] = useState<DecidedChange[]>([])
   const [commentList, setCommentList] = useState<CommentView[]>([])
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
   const [handle, setHandle] = useState<{ top: number; left: number; el: HTMLElement } | null>(null)
   const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; blockId: string } | null>(null)
   const imageInput = useRef<HTMLInputElement>(null)
@@ -645,10 +646,19 @@ export function DocPage({ id }: { id: string }) {
     setCustom('')
     showTab('comments')
   }
+  const updateReplyDraft = (cid: string, text: string): void => {
+    setReplyDrafts((drafts) => {
+      if (text) return { ...drafts, [cid]: text }
+      const next = { ...drafts }
+      delete next[cid]
+      return next
+    })
+  }
   const replyComment = (cid: string, text: string): void => {
     // The new reply's index is the count before it is pushed.
     const before = listComments(ydoc).find((c) => c.id === cid)?.replies.length ?? 0
     if (!replyToComment(ydoc, cid, author, text)) return
+    updateReplyDraft(cid, '')
     void notifyComment(id, cid, before).then((ai) => { if (ai) flashAiHint() })
   }
 
@@ -1182,7 +1192,7 @@ export function DocPage({ id }: { id: string }) {
   const panel = (
     <div className="panel flex min-h-0 flex-1 flex-col">
       {tab === 'changes' && <ChangesPanel changes={changes} blockText={blockTextOf} onDecide={decideMany} onFocus={(cid) => { closeIfNarrow(); focusChange(cid) }} />}
-      {tab === 'comments' && <CommentsPanel list={commentList} focusId={focusedCid} aiHint={aiHint} onFocus={(cid) => { closeIfNarrow(); focusComment(cid) }} onReply={replyComment} onResolve={(cid, r) => resolveComment(ydoc, cid, r)} onDelete={(cid) => deleteComment(ydoc, cid)} />}
+      {tab === 'comments' && <CommentsPanel list={commentList} focusId={focusedCid} aiHint={aiHint} drafts={replyDrafts} onDraftChange={updateReplyDraft} onFocus={(cid) => { closeIfNarrow(); focusComment(cid) }} onReply={replyComment} onResolve={(cid, r) => resolveComment(ydoc, cid, r)} onDelete={(cid) => deleteComment(ydoc, cid)} />}
       {tab === 'ai' && <AiPanel docId={id} runs={runs} refs={refs} setRefs={setRefs} comments={commentList} focusSignal={focusSignal} listBlocks={() => projectBlocks(ydoc, 'revised').map((b) => ({ blockId: b.blockId, text: b.text }))} changes={changes} decided={decided} blockText={blockTextOf} onDecide={decideMany} onFocus={(cid) => { closeIfNarrow(); focusChange(cid) }} />}
     </div>
   )

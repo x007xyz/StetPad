@@ -1,4 +1,4 @@
-import { changesInBlock, decideAndLog, findBlock, listChanges, listDecided, type DecidedChange, type PendingChange } from '@stetpad/crdt'
+import { changesInBlock, content, decideAndLog, findBlock, listChanges, listDecided, type DecidedChange, type PendingChange } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { Editor } from '@tiptap/core'
 import { editorExtensions, type EditorExtensionOptions } from './editor/extensions'
@@ -262,10 +262,16 @@ function DocSection({ doc, first, author, trackingRef, force, onState, onRenamed
   // The connection is opened for every document, so pending changes show up in the panel;
   // only the editor waits until the section is near the screen.
   useEffect(() => {
+    let cancelled = false
     const local = new IndexeddbPersistence(`aiw-${id}`, ydoc)
     let timer: ReturnType<typeof setTimeout> | null = null
     const push = (): void => onStateRef.current(id, { ydoc, changes: listChanges(ydoc), decided: listDecided(ydoc), blockText, status: status.current })
     report.current = push
+    void local.whenSynced?.then(() => {
+      if (cancelled || content(ydoc).length === 0) return
+      setReady(true)
+      push()
+    })
     const provider = new HocuspocusProvider({
       url: collabUrl(),
       name: id,
@@ -282,6 +288,7 @@ function DocSection({ doc, first, author, trackingRef, force, onState, onRenamed
     ydoc.on('afterTransaction', onTx)
     push()
     return () => {
+      cancelled = true
       ydoc.off('afterTransaction', onTx)
       if (timer) clearTimeout(timer)
       provider.destroy()

@@ -448,6 +448,13 @@ export function providerKeyNames(): { provider: string; keyName: string }[] {
   return Object.entries(providers()).map(([provider, d]) => ({ provider, keyName: d.keyName }))
 }
 
+export function configuredModelKeys(scope: ModelScope): string[] {
+  return [
+    ...Object.values(providers()).map((def) => keyFor(def, scope.key)),
+    ...scope.custom.map((p) => scope.key(customKeyName(p.id))),
+  ].filter((key): key is string => !!key)
+}
+
 export function resolveModel(id: string, scope: ModelScope = NO_SCOPE): LanguageModel {
   const [provider, ...rest] = id.split(':')
   if (scope.disabledProviders?.has(provider ?? '') || scope.disabledModels?.has(id)) throw new Error(`model ${id} is switched off`)

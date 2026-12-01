@@ -2,17 +2,26 @@ import { blocksToMarkdown, domToBlocks, embedPlayerUrl, isSafeSrc, safeImageSrc,
 import {
   blockIdOf,
   blocks as yBlocks,
+  blockText,
   blockTexts,
+  buildIndex,
   changes,
   compact,
   content,
   decide,
+  diffWords,
   footnoteAttr,
   footnotesOf,
+  idKey,
   insertBlock,
   listChanges,
   newBlockId,
+  rawChars,
+  toEdits,
+  viewBlock,
+  type CharView,
   type FootnoteInfo,
+  type Edit,
   type RichBlock,
 } from '@stetpad/crdt'
 import { Readability } from '@mozilla/readability'
@@ -645,13 +654,100 @@ export function docFromBlocks(list: Block[]): Y.Doc {
   return doc
 }
 
+function restoreTextEdits(texts: Y.XmlText[], target: string, saved: CharView[]): Edit[] {
+  const edits: Edit[] = []
+  const current = texts.flatMap(rawChars)
+  const before = current.map((c) => c.ch).join('')
+  if (before === target) return edits
+  const byId = new Map(current.map((c, i) => [idKey(c.client, c.clock), i]))
+  let from = 0
+  let to = 0
+  const diffGap = (end: number, targetEnd: number): void => {
+    const a = before.slice(from, end)
+    const b = target.slice(to, targetEnd)
+    if (a === b) return
+    if (!a || !b) {
+      edits.push({ start: from, end, insert: b })
+      return
+    }
+    for (const e of toEdits(diffWords(a, b))) {
+      edits.push({ start: from + e.start, end: from + e.end, insert: e.insert })
+    }
+  }
+  // Shared Yjs IDs disambiguate identical text, e.g. an extra copy of a phrase.
+  for (let i = 0; i < saved.length; i++) {
+    const c = saved[i]!
+    const pos = byId.get(idKey(c.client, c.clock))
+    if (pos === undefined || pos < from || current[pos]!.ch !== target[i]) continue
+    diffGap(pos, i)
+    from = pos + 1
+    to = i + 1
+  }
+  diffGap(before.length, target.length)
+  return edits
+}
+
+function restoreBlockText(el: Y.XmlElement, target: RichBlock, saved: () => CharView[]): void {
+  let texts = blockTexts(el)
+  const delta = target.delta.filter((op) => op.insert.length > 0)
+  if (JSON.stringify(texts.flatMap((t) => t.toDelta())) === JSON.stringify(delta)) return
+  if (texts.length === 0) texts = [blockText(el)]
+
+  const text = delta.map((op) => op.insert).join('')
+  const source = saved()
+  const edits = restoreTextEdits(texts, text, source.map((c) => c.ch).join('') === text ? source : []).reverse()
+  let end = texts.reduce((n, t) => n + t.length, 0)
+  let e = 0
+  for (let i = texts.length - 1; i >= 0; i--) {
+    const t = texts[i]!
+    const start = end - t.length
+    while (e < edits.length) {
+      const edit = edits[e]!
+      if (edit.end < start) break
+      const at = Math.max(start, edit.start)
+      const count = Math.min(end, edit.end) - at
+      if (count > 0) t.delete(at - start, count)
+      if (edit.start < start) break
+      if (edit.insert) t.insert(at - start, edit.insert)
+      e++
+    }
+    end = start
+  }
+
+  let run = 0
+  let offset = 0
+  for (const t of texts) {
+    const formats: { retain: number; attributes?: Record<string, unknown> }[] = []
+    for (const op of t.toDelta() as RichBlock['delta']) {
+      const attributes = op.attributes ?? {}
+      let left = op.insert.length
+      while (left > 0) {
+        const next = delta[run]!
+        const marks = next.attributes ?? {}
+        const count = Math.min(left, next.insert.length - offset)
+        const patch: Record<string, unknown> = {}
+        for (const k of Object.keys(attributes)) if (!Object.hasOwn(marks, k)) patch[k] = null
+        for (const [k, v] of Object.entries(marks)) if (JSON.stringify(attributes[k]) !== JSON.stringify(v)) patch[k] = v
+        formats.push(Object.keys(patch).length ? { retain: count, attributes: patch } : { retain: count })
+        left -= count
+        offset += count
+        if (offset === next.insert.length) {
+          run++
+          offset = 0
+        }
+      }
+    }
+    if (formats.some((op) => op.attributes)) t.applyDelta(formats)
+  }
+}
+
 /**
  * Make the document read like `target` (used by "restore version"). Written
  * as ordinary edits on top of the current state, so it syncs like any other
  * change. Full restores reject pending suggestions first. Partial restores
  * replace only chosen nodes, leaving all other nodes and change records intact.
  */
-export function applyBlocks(doc: Y.Doc, target: RichBlock[], blockIds?: string[]): void {
+export function applyBlocks(doc: Y.Doc, target: RichBlock[], blockIds?: string[], saved?: Y.Doc): void {
   doc.transact(() => {
     if (blockIds?.length) {
       const chosen = new Map(target.filter((b) => blockIds.includes(b.blockId)).map((b) => [b.blockId, b]))
@@ -672,6 +768,8 @@ export function applyBlocks(doc: Y.Doc, target: RichBlock[], blockIds?: string[]
     compact(doc)
     const frag = content(doc)
     const want = new Map(target.map((b) => [b.blockId, b]))
+    const savedBlocks = new Map(saved ? yBlocks(saved).map((el) => [blockIdOf(el), el]) : [])
+    const savedIndex = saved && buildIndex(saved)
     // Drop blocks that are gone or whose type changed.
     for (let i = frag.length - 1; i >= 0; i--) {
       const el = frag.get(i)
@@ -693,18 +791,10 @@ export function applyBlocks(doc: Y.Doc, target: RichBlock[], blockIds?: string[]
       for (const k of Object.keys(cur)) if (k !== 'blockId' && !Object.hasOwn(b.attrs, k)) el.removeAttribute(k)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       for (const [k, v] of Object.entries(b.attrs)) if (cur[k] !== v) el.setAttribute(k, v as any)
-      const now = JSON.stringify(blockTexts(el).flatMap((t) => t.toDelta()))
-      if (now !== JSON.stringify(b.delta)) {
-        for (const t of blockTexts(el)) t.delete(0, t.length)
-        if (b.delta.length) {
-          let t = blockTexts(el)[0]
-          if (!t) {
-            t = new Y.XmlText()
-            el.insert(0, [t])
-          }
-          t.applyDelta(b.delta)
-        }
-      }
+      restoreBlockText(el, b, () => {
+        const source = savedBlocks.get(b.blockId)
+        return saved && source ? viewBlock(saved, source, savedIndex).filter((c) => !c.removed && !c.del.length) : []
+      })
     })
     while (frag.length > target.length) frag.delete(frag.length - 1, 1)
     void changes

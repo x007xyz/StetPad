@@ -246,6 +246,18 @@ export class Store {
     return (await this.sql.all<{ id: string }>('select id from documents where deleted_at is not null and deleted_at < ?', [cutoff])).map((r) => r.id)
   }
 
+  /** Size of the database file and how much of it is free pages that compacting would give back. */
+  async storageInfo(): Promise<{ bytes: number; freeBytes: number }> {
+    const one = async (pragma: string): Promise<number> => Number(Object.values((await this.one<Record<string, number>>(`pragma ${pragma}`)) ?? {})[0] ?? 0)
+    const pageSize = await one('page_size')
+    return { bytes: (await one('page_count')) * pageSize, freeBytes: (await one('freelist_count')) * pageSize }
+  }
+  /** Rewrites the database without its free pages, so the file shrinks after deletions. */
+  async compact(): Promise<void> {
+    await this.sql.exec('vacuum')
+    await this.sql.exec('pragma wal_checkpoint(truncate)')
+  }
+
   // --- search and plain text
   /** The documents a user may read: their own. */
   private static SCOPE = 'user_id = ?'

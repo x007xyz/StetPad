@@ -6,6 +6,7 @@ import { Select } from '../components/ui/select'
 import { t } from '../i18n'
 import { CAP_LABELS, type Capability, type Role } from './caps'
 import { Providers } from './Providers'
+import { StorageSection } from './Storage'
 
 interface ClipperToken {
   id: string
@@ -354,6 +355,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
             <p className="muted small" style={{ marginTop: 4 }}>连接码只显示一次，粘贴到浏览器插件即可完成绑定。</p>
           </div>
         )}
+        <StorageSection />
         <h3 className="sect">AI 用量</h3>
         {usage && usage.days.length === 0 && <p className="muted small">最近 30 天没有用量。</p>}
         {usage && usage.days.length > 0 && (

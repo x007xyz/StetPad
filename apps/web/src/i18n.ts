@@ -182,6 +182,7 @@ const EXACT: Record<string, string> = {
   '命令': 'Command', '来源': 'Source', '状态': 'Status', '内置': 'Built-in', '自定义': 'Custom', '已安装': 'Installed', '未安装': 'Not installed', '保存后检测': 'Checked after saving',
   '参数（每行一个）': 'Arguments (one per line)', '例如：my-agent 或 /usr/local/bin/my-agent': 'e.g. my-agent or /usr/local/bin/my-agent', '例如：My Agent': 'e.g. My Agent',
   '请填写名称和命令': 'Please enter a name and command', '添加 Agent': 'Add agent',
+  '数据': 'Data', '压缩数据库': 'Compact database', '正在压缩…': 'Compacting…', '压缩失败，请重试。': 'Compaction failed. Please try again.',
   'AI 用量': 'AI usage', '最近 30 天没有用量。': 'No usage in the last 30 days.',
   '日期': 'Date', '模型': 'Model', '次数': 'Runs', '输入': 'Input', '输出': 'Output', '已保存': 'Saved', '保存': 'Save',
   '两边内容相同。': 'Both sides are identical.', '仅格式变化': 'Formatting only', '未命名文档': 'Untitled document', '我': 'Me',
@@ -604,6 +605,7 @@ Object.assign(EXACT, {
 })
 
 const PATTERNS: [RegExp, (...m: string[]) => string][] = [
+  [/^数据库 ([\d.]+) MB，其中 ([\d.]+) MB 是删除内容后留下的空闲空间。压缩会把它还给磁盘，文档多时可能需要几秒。$/, (_, a, b) => `The database is ${a} MB, of which ${b} MB is free space left by deletions. Compacting gives it back to the disk and may take a few seconds with many documents.`],
   [/^导出 (.+)$/, (_, label) => `Export ${tr(label)}`],
   [/^(Markdown|HTML|Word)（按修改稿）$/, (_, format) => `${format} (revised)`],
   [/^PDF（打印）（按修改稿）$/, () => 'PDF (print, revised)'],

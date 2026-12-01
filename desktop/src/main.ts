@@ -170,7 +170,9 @@ async function checkForUpdates(): Promise<void> {
   if (!feed && !fs.existsSync(join(process.resourcesPath, 'app-update.yml'))) return
   if (process.platform === 'linux' && !process.env.APPIMAGE) return
   try {
-    const { autoUpdater } = await import('electron-updater')
+    const updater = await import('electron-updater')
+    // Node only finds the CommonJS getter for autoUpdater on the default export.
+    const { autoUpdater } = (updater as { default?: typeof updater }).default ?? updater
     if (feed) autoUpdater.setFeedURL({ provider: 'generic', url: feed })
     autoUpdater.on('update-downloaded', async (info) => {
       const zh = await rendererInChinese(BrowserWindow.getAllWindows()[0] ?? null)

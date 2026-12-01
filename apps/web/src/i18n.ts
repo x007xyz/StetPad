@@ -171,6 +171,7 @@ const EXACT: Record<string, string> = {
   '文字': 'Text', '识图': 'Vision', '生图': 'Image generation', '改图': 'Image editing', '转写': 'Transcription',
   '"未验证"表示这个模型还没有通过编辑评测，可以用，但工具调用的可靠性没有保证。': '"Unverified" means the model has not passed the editing eval. You can use it, but tool-call reliability is not guaranteed.',
   '写作偏好': 'Writing preferences', '例如：不用被动句；术语统一用“修订”而不是“更改”': 'e.g. avoid passive voice; always say "suggestion", not "edit"',
+  '这台电脑没有可用的系统钥匙串，保存的密钥会以明文写在本机数据库里。': 'No OS keychain is available on this computer, so saved keys are stored in plain text in the local database.',
   '模型密钥': 'Model keys', '密钥只保存在服务端，保存后不会再显示。留空表示不修改。没有填写时，会使用环境变量或本机 DSH 配置里的密钥。': 'Keys are stored on the server only and are not shown again. Leave blank to keep as is. If empty, environment variables or the local DSH config are used.',
   '自定义模型': 'Custom models', '可以添加任何兼容 OpenAI 接口的服务，例如 opencode-go、Ollama 或自建服务。端点通常以 /v1 结尾。模型 ID 每行一个，也可以写成“模型ID=显示名”。保存后生效。': 'You can add any service with an OpenAI-compatible API, such as opencode-go, Ollama or a self-hosted server. Endpoints usually end with /v1. One model ID per line; you can also write "model-id=Display name". Takes effect after saving.',
   '还没有自定义模型。': 'No custom models yet.', '编辑': 'Edit', '添加提供商': 'Add provider', '确定': 'OK', '名称': 'Name', '密钥': 'Key', '（已保存）': '(saved)',

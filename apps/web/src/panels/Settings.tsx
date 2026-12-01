@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, fmtTime, isDesktop, post, type ModelsResponse } from '../api'
+import { api, fmtTime, isDesktop, PLAIN_KEYS_WARNING, post, type ModelsResponse } from '../api'
 import { Button } from '../components/ui/button'
 import { Dialog, DialogContent } from '../components/ui/dialog'
 import { Select } from '../components/ui/select'
@@ -280,6 +280,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         <h3 className="sect">模型提供方</h3>
         <p className="muted small">从目录添加提供方，配置密钥和可用模型，并查看余额和用量。</p>
         {models?.providerList && <p className="muted small">{`目前有 ${models.providerList.filter((p) => p.status === 'ready').length} 个提供方可用，${models.models.length} 个模型已启用。`}</p>}
+        {models?.keysEncrypted === false && <p className="small warn">{PLAIN_KEYS_WARNING}</p>}
         <div className="row"><Button onClick={() => setManage(true)}>管理提供方…</Button></div>
         {manage && <Providers onClose={() => setManage(false)} onChanged={() => void reloadProviders()} />}
         {isDesktop && (

@@ -26,6 +26,24 @@ const withoutKey = (over: Record<string, unknown> = {}) => {
   return rest
 }
 
+describe('key storage', () => {
+  it.each([
+    ['no secrets hook', undefined, false],
+    ['a keychain', { encrypt: (s: string) => s, decrypt: (s: string) => s, secure: () => true }, true],
+    ['no usable keychain', { encrypt: (s: string) => s, decrypt: (s: string) => s, secure: () => false }, false],
+  ])('reports whether saved keys are encrypted with %s', async (_name, secrets, encrypted) => {
+    const dir = mkdtempSync(join(tmpdir(), 'aiw-keys-'))
+    const server = await startServer({ dataDir: dir, port: 0, secrets })
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.port}/api/models`, { headers: { authorization: `Bearer ${server.token}` } })
+      expect(((await res.json()) as { keysEncrypted: boolean }).keysEncrypted).toBe(encrypted)
+    } finally {
+      await server.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('custom model providers', () => {
   let server: RunningServer
   let dir: string

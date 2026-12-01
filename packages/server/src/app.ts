@@ -66,7 +66,12 @@ export interface ServerConfig {
   /** The token the desktop app and its browser clipper pairing use. Generated (and returned by startServer) when absent. */
   token?: string
   /** Encrypts saved secrets at rest. The desktop app passes the OS keychain. */
-  secrets?: { encrypt: (plain: string) => string; decrypt: (stored: string) => string }
+  secrets?: {
+    encrypt: (plain: string) => string
+    decrypt: (stored: string) => string
+    /** False when `encrypt` cannot protect keys (no usable OS keychain) and stores them as written. */
+    secure?: () => boolean
+  }
   /** An already opened database (tests). Default: a SQLite file in `dataDir`. */
   sql?: Sql
   /** How to start the MCP bridge for external agents: command and leading arguments. */
@@ -1370,6 +1375,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       presets: Object.entries(PRESETS).map(([id, p]) => ({ id, label: p.label })),
       externalAgents: external.available(userAgents),
       externalAgentsAll: external.all(userAgents),
+      // Saved keys are encrypted at rest only with a working OS keychain.
+      keysEncrypted: !!config.secrets && (config.secrets.secure?.() ?? true),
     })
   })
   // The model roles: what each job can use, the saved choice ('' = automatic) and what it resolves to now.

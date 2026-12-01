@@ -51,6 +51,9 @@ const secrets = {
     safeStorage.isEncryptionAvailable() ? 'enc:' + safeStorage.encryptString(plain).toString('base64') : plain,
   decrypt: (stored: string): string =>
     stored.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64')) : stored,
+  // On Linux without a keyring, Electron falls back to a hard-coded password, which protects nothing.
+  secure: (): boolean =>
+    safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text'),
 }
 
 function createWindow(): BrowserWindow | null {

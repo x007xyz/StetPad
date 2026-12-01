@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -61,7 +60,7 @@ describe('search index', () => {
 
     const again = await open(dir)
     expect(await titles(again.store, 'older release')).toEqual(['Old Title'])
-    const plan = new Database(join(dir, 'stetpad.sqlite')).prepare(`explain query plan select rowid from doc_fts1 where doc_fts1 match '"older"'`).all() as { detail: string }[]
+    const plan = await again.sql.all<{ detail: string }>(`explain query plan select rowid from doc_fts1 where doc_fts1 match '"older"'`)
     expect(plan.map((r) => r.detail).join(' ')).toContain('VIRTUAL TABLE INDEX')
   })
 

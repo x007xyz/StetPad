@@ -1,6 +1,7 @@
 import type { CommentView } from '@stetpad/crdt'
 import { useEffect, useRef, useState } from 'react'
 import { fmtTime } from '../api'
+import { Button } from '../components/ui/button'
 import { MentionInput, renderMentions } from '../MentionInput'
 
 export function CommentsPanel({ list, focusId, aiHint, onReply, onResolve, onDelete, onFocus }: {
@@ -71,6 +72,7 @@ export function CommentsPanel({ list, focusId, aiHint, onReply, onResolve, onDel
                 value={drafts[c.id] ?? ''}
                 onChange={(v) => setDrafts({ ...drafts, [c.id]: v })}
               />
+              <Button type="submit" variant="default" size="sm" disabled={!(drafts[c.id] ?? '').trim()}>发送</Button>
               <button className="link" type="button" onClick={() => onResolve(c.id, !c.resolved)}>{c.resolved ? '重新打开' : '解决'}</button>
               <button className="link danger" type="button" onClick={() => onDelete(c.id)}>删除</button>
             </form>

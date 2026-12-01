@@ -694,7 +694,7 @@ const mdOneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ')
 const mdAlt = (s: string): string => mdOneLine(s).replace(/[[\]]/g, '')
 const mdItalic = (s: string): string => '*' + mdOneLine(s).replace(/([*_\\`])/g, '\\$1') + '*'
 
-const mdEscapeText = (s: string): string => s.replace(/([\\`*_\[\]~<]|&(?=[\w#]+;))/g, '\\$1')
+const mdEscapeText = (s: string): string => s.replace(/([\\`*_[\]~<]|&(?=[\w#]+;))/g, '\\$1')
   .replace(/\b(https?):(?=\/\/)/gi, '$1\\:')
   .replace(/\b(www)\.(?=[\w-])/gi, '$1\\.')
   .replace(/@(?=[\w-]+\.[\w-])/g, '\\@')
@@ -816,7 +816,7 @@ function mdFence(text: string, language: string): string {
   return fence + language + '\n' + text + '\n' + fence
 }
 
-const mdImageAlt = (alt: string): string => mdOneLine(alt).replace(/[&<>"\\`*_\[\]~]/g, (ch) => `&#${ch.charCodeAt(0)};`)
+const mdImageAlt = (alt: string): string => mdOneLine(alt).replace(/[&<>"\\`*_[\]~]/g, (ch) => `&#${ch.charCodeAt(0)};`)
 const mdImageTitle = (caption: string): string => mdOneLine(caption).replace(/&/g, '&amp;').replace(/[\\"]/g, '\\$&')
 
 const tableRows = (b: Block): string[][] => {

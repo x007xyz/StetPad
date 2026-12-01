@@ -101,7 +101,7 @@ const TYPED = /(^|[^\\$])\$([^\s$](?:[^$]*?[^\s$])?)\$$/
 
 const katexHtml = (src: string, display: boolean): string => katex.renderToString(src, { displayMode: display, throwOnError: false })
 
-function widget(run: MathRun, shown: string, view: EditorView, getPos: () => number | undefined): HTMLElement {
+function widget(_run: MathRun, shown: string, view: EditorView, getPos: () => number | undefined): HTMLElement {
   const el = document.createElement('span')
   el.className = 'math-view'
   el.contentEditable = 'false'
@@ -144,7 +144,7 @@ const decorate = (state: EditorState): DecorationSet => {
 /** The floating KaTeX preview above the source the selection is in. One element per editor. */
 const previewPlugin = new Plugin({
   key: new PluginKey('inlineMathPreview'),
-  view(view) {
+  view(_view) {
     const pop = document.createElement('div')
     pop.className = 'math-float'
     pop.hidden = true

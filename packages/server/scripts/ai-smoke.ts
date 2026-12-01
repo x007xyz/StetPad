@@ -22,7 +22,7 @@ const run = async (body: any) => {
   const dec = new TextDecoder(); let buf = ''
   for await (const chunk of res.body as any) {
     buf += dec.decode(chunk, { stream: true })
-    let i
+    let i: number
     while ((i = buf.indexOf('\n\n')) >= 0) {
       const ev = buf.slice(0, i); buf = buf.slice(i + 2)
       const type = ev.match(/^event: (.*)$/m)?.[1]; const data = ev.match(/^data: (.*)$/m)?.[1] ?? ''

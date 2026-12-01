@@ -385,7 +385,7 @@ Object.assign(EXACT, {
   '高级设置': 'Advanced settings',
   '验证中…': 'Verifying…',
   '验证密钥并获取模型': 'Verify key and fetch models',
-  '能力决定模型出现在哪些用途里，例如\"识图\"模型可用于图片描述。默认勾选文字和识图，不支持的请取消。': 'Capabilities determine where a model is available. For example, vision models can describe images. Text and Vision are selected by default; turn off any capabilities the model doesn’t support.',
+  '能力决定模型出现在哪些用途里，例如"识图"模型可用于图片描述。默认勾选文字和识图，不支持的请取消。': 'Capabilities determine where a model is available. For example, vision models can describe images. Text and Vision are selected by default; turn off any capabilities the model doesn’t support.',
   '筛选模型…': 'Filter models…',
   '还没有模型。验证密钥或手动添加一个。': 'No models yet. Verify the key or add one manually.',
   '先选择模型': 'Select a model first',

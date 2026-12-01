@@ -4,7 +4,6 @@ import {
   ATOM_BLOCK_TYPES,
   blockIdOf,
   blocks,
-  blockText,
   blockTexts,
   changes,
   content,

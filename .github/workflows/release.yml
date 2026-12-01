@@ -12,7 +12,20 @@ permissions:
   contents: write
 
 jobs:
+  # Made once up front: the parallel builds below would otherwise each create their own draft.
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the draft release
+        run: |
+          tag="v$(node -p "require('./desktop/package.json').version")"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --title "$tag" --target "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   desktop:
+    needs: draft
     strategy:
       fail-fast: false
       matrix:

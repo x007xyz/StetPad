@@ -1,5 +1,5 @@
 import { getLang, t } from './i18n'
-import { addComment, blocks, blockIdOf, changesInBlock, decide, deleteComment, findBlock, listChanges, listComments, listDecided, decideAndLog, type DecidedChange, projectBlocks, replyToComment, resolveComment, revisedFootnotes, type CommentView, type PendingChange } from '@stetpad/crdt'
+import { addComment, blocks, blockIdOf, changesInBlock, content, decide, deleteComment, findBlock, listChanges, listComments, listDecided, decideAndLog, type DecidedChange, projectBlocks, replyToComment, resolveComment, revisedFootnotes, type CommentView, type PendingChange } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { Editor } from '@tiptap/core'
 import { editorExtensions, type EditorExtensionOptions } from './editor/extensions'
@@ -81,7 +81,10 @@ export function DocPage({ id }: { id: string }) {
   const [meta, setMeta] = useState<DocMeta | null>(null)
   const [missing, setMissing] = useState(false)
   const [status, setStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting')
-  const [ready, setReady] = useState(false)
+  const [remoteReady, setRemoteReady] = useState(false)
+  const [localReady, setLocalReady] = useState(false)
+  // A cached copy can open once HTTP confirms access; an uncached doc still waits for remote sync.
+  const ready = remoteReady || (localReady && meta !== null)
   const [view, setView] = useState<View>('inline')
   const [tab, setTab] = useState<Tab>('changes')
   const [tocPinned, setTocPinned] = useState(readTocPinned)
@@ -256,13 +259,17 @@ export function DocPage({ id }: { id: string }) {
   // --- sync
   useEffect(() => {
     // A local copy lets the page reopen and keep editing without a connection.
+    let cancelled = false
     const local = new IndexeddbPersistence(`aiw-${id}`, ydoc)
+    void local.whenSynced?.then(() => {
+      if (!cancelled && content(ydoc).length > 0) setLocalReady(true)
+    })
     const provider = new HocuspocusProvider({
       url: collabUrl(),
       name: id,
       document: ydoc,
       token: getToken(),
-      onSynced: () => setReady(true),
+      onSynced: () => setRemoteReady(true),
       onStatus: ({ status: s }) => setStatus(s === 'connected' ? 'connected' : s === 'connecting' ? 'connecting' : 'offline'),
       onAuthenticationFailed: () => setMissing(true),
     })
@@ -289,6 +296,7 @@ export function DocPage({ id }: { id: string }) {
     }
     ydoc.on('afterTransaction', onTx)
     return () => {
+      cancelled = true
       ydoc.off('afterTransaction', onTx)
       if (timer) clearTimeout(timer)
       provider.destroy()

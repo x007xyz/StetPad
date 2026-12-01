@@ -19,6 +19,8 @@ import { Tip, TooltipProvider } from './components/ui/tooltip'
 import { useBlockPreview } from './lib/useBlockPreview'
 import { useMedia } from './lib/useMedia'
 import { clampPanelWidth, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH } from './lib/panelWidth'
+import { usePanelResize } from './lib/usePanelResize'
+import { useTimedFlag } from './lib/useTimedFlag'
 import { isImeComposing } from './lib/keyboard'
 import { cn } from './lib/utils'
 import { SidebarToggle, useWorkspaceOptional } from './Shell'
@@ -139,67 +141,8 @@ export function DocPage({ id }: { id: string }) {
   const [slash, setSlash] = useState<(Floating & { query: string; index: number; from: number; above: number }) | null>(null)
   const workspace = useWorkspaceOptional()
   const narrow = useMedia('(max-width: 1023px)')
-  const layoutRef = useRef<HTMLDivElement>(null)
-  const editorAreaRef = useRef<HTMLDivElement>(null)
-  const pageRef = useRef<HTMLElement>(null)
   const panelId = useId()
-  const [available, setAvailable] = useState(Infinity)
-  const availableWidth = (): number => {
-    const layout = layoutRef.current
-    const editorArea = editorAreaRef.current
-    const page = pageRef.current
-    if (!layout || !editorArea || !page) return Infinity
-    return layout.clientWidth - (editorArea.clientWidth - page.clientWidth)
-  }
-  const [panelW, setPanelW] = useState(() => {
-    try { return clampPanelWidth(Number(localStorage.getItem('aiw.panelW')), Infinity) } catch { return 340 }
-  })
-  const displayedPanelW = clampPanelWidth(panelW, available)
-  useLayoutEffect(() => {
-    if (narrow || !layoutRef.current || !pageRef.current) return
-    const update = (): void => setAvailable(availableWidth())
-    const observer = new ResizeObserver(update)
-    observer.observe(layoutRef.current)
-    observer.observe(pageRef.current)
-    update()
-    return () => observer.disconnect()
-  }, [narrow, missing])
-  const commitPanelWidth = (width: number): void => {
-    setPanelW(width)
-    try { localStorage.setItem('aiw.panelW', String(width)) } catch { /* ignore */ }
-  }
-  const resizeFromKeyboard = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    let width: number
-    switch (e.key) {
-      case 'ArrowLeft': width = displayedPanelW + 16; break
-      case 'ArrowRight': width = displayedPanelW - 16; break
-      case 'Home': width = MIN_PANEL_WIDTH; break
-      case 'End': width = MAX_PANEL_WIDTH; break
-      default: return
-    }
-    e.preventDefault()
-    const next = clampPanelWidth(width, availableWidth())
-    if (next !== displayedPanelW) commitPanelWidth(next)
-  }
-  const startResize = (e: React.PointerEvent<HTMLDivElement>): void => {
-    e.preventDefault()
-    const startX = e.clientX
-    const startW = displayedPanelW
-    let w = startW
-    const move = (ev: PointerEvent): void => {
-      w = clampPanelWidth(startW + (startX - ev.clientX), availableWidth())
-      setPanelW(w)
-    }
-    const up = (): void => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      document.body.style.userSelect = ''
-      commitPanelWidth(clampPanelWidth(w, availableWidth()))
-    }
-    document.body.style.userSelect = 'none'
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
+  const { layoutRef, editorAreaRef, pageRef, available, displayedPanelW, resizeFromKeyboard, startResize, resetPanelWidth } = usePanelResize(narrow, missing)
   const [panelOpen, setPanelOpen] = useState(() => !window.matchMedia('(max-width: 1023px)').matches)
   const [onlyChanged, setOnlyChanged] = useState(false)
   const [custom, setCustom] = useState('')
@@ -633,16 +576,7 @@ export function DocPage({ id }: { id: string }) {
   }
 
   // "@AI" in a comment: a short notice that the answer will appear under it.
-  const [aiHint, setAiHint] = useState(false)
-  const aiHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const flashAiHint = (): void => {
-    setAiHint(true)
-    if (aiHintTimer.current) clearTimeout(aiHintTimer.current)
-    aiHintTimer.current = setTimeout(() => setAiHint(false), 6000)
-  }
-  useEffect(() => () => {
-    if (aiHintTimer.current) clearTimeout(aiHintTimer.current)
-  }, [])
+  const [aiHint, flashAiHint] = useTimedFlag(6000)
 
   const submitComment = (text: string): void => {
     const ed = editorRef.current
@@ -1373,7 +1307,7 @@ export function DocPage({ id }: { id: string }) {
               aria-valuenow={displayedPanelW}
               onKeyDown={resizeFromKeyboard}
               onPointerDown={startResize}
-              onDoubleClick={() => { setPanelW(340); try { localStorage.removeItem('aiw.panelW') } catch { /* ignore */ } }}
+              onDoubleClick={resetPanelWidth}
             />
             {panel}
           </aside>

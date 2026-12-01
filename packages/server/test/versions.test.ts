@@ -66,6 +66,22 @@ describe('version thinning', () => {
     expect(await store.documentsWithVersions()).toContain(doc.id)
   })
 
+  it('keeps the version a restore replaced', async () => {
+    const doc = await store.createDoc('u', 'Restored', new Uint8Array())
+    const day = 24 * 3600_000
+    const now = Math.floor(Date.now() / day) * day + 12 * 3600_000
+    const add = (trigger: string, createdAt: number) => store.addVersion({
+      documentId: doc.id, state: new Uint8Array(), content: {}, author: 'u', wordCount: 0, trigger, createdAt,
+    })
+    const oldDay = now - 40 * day
+    const replaced = await add('after-ai', oldDay + 1000)
+    const restore = await add('restore', oldDay + 2000)
+    const newer = await add('after-ai', oldDay + 3000)
+
+    expect(await store.pruneVersions(doc.id, now)).toBe(0)
+    expect((await store.listVersions(doc.id)).map((v) => v.id)).toEqual(expect.arrayContaining([replaced, restore, newer]))
+  })
+
   it('does nothing for a document without versions', async () => {
     const doc = await store.createDoc('u', 'Empty history', new Uint8Array())
     expect(await store.pruneVersions(doc.id)).toBe(0)

@@ -398,18 +398,20 @@ export class Store {
    * Thin out the versions the system made. Named versions and the ones a person made (manual, reviewed,
    * import, restore) are never removed. Automatic versions: all from the last day, then one per hour,
    * then one per day once older than 30 days. Before / after AI versions: all from the last 30 days,
-   * then one of each per day. The newest version of each hour or day is the one kept.
+   * then one of each per day. The newest version of each hour or day is the one kept. The version just
+   * before a restore is also kept: when nothing changed since it, it stands in for the pre-restore copy.
    */
   async pruneVersions(documentId: string, now = Date.now()): Promise<number> {
     const rows = await this.sql.all<{ id: string; label: string | null; trigger: string; created_at: number }>(
-      "select id, label, trigger, created_at from versions where document_id = ? and trigger in ('auto', 'before-ai', 'after-ai') order by created_at desc",
+      'select id, label, trigger, created_at from versions where document_id = ? order by created_at desc, rowid desc',
       [documentId],
     )
+    const pruned = new Set(['auto', 'before-ai', 'after-ai'])
     const day = 24 * 3600_000
     const seen = new Set<string>()
     const remove: string[] = []
-    for (const r of rows) {
-      if (r.label) continue
+    for (const [i, r] of rows.entries()) {
+      if (r.label || !pruned.has(r.trigger) || rows[i - 1]?.trigger === 'restore') continue
       const age = now - r.created_at
       let bucket: string
       if (r.trigger === 'auto') {

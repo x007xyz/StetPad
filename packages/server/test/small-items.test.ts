@@ -83,7 +83,7 @@ describe('draw.io served from drawioDir', () => {
     const res = await fetch(`${spa.base}/`)
     const csp = res.headers.get('content-security-policy') ?? ''
     expect(csp).toContain("script-src 'self'")
-    expect(csp).toContain(`connect-src 'self' ws://127.0.0.1:${spa.server.port} ws://localhost:${spa.server.port}`)
+    expect(csp).toContain(`connect-src 'self' data: blob: ws://127.0.0.1:${spa.server.port} ws://localhost:${spa.server.port}`)
     expect(csp).toContain("object-src 'none'")
     expect((await fetch(`${served.base}/drawio/index.html`)).headers.get('content-security-policy')).toBeNull()
   })

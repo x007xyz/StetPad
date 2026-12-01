@@ -143,7 +143,7 @@ export function appCsp(port: number, drawioUrl?: string): string {
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' data: blob: https: http:",
     "font-src 'self' data:",
-    `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`,
+    `connect-src 'self' data: blob: ws://127.0.0.1:${port} ws://localhost:${port}`,
     `frame-src 'self' https:${drawioOrigin && !drawioOrigin.startsWith('https:') ? ' ' + drawioOrigin : ''}`,
     "worker-src 'self' blob:",
     "object-src 'none'",

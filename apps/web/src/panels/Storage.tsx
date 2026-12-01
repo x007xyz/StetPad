@@ -31,7 +31,7 @@ export function StorageSection() {
       <h3 className="sect">数据</h3>
       <p className="muted small">{`数据库 ${mb(info.bytes)} MB，其中 ${mb(info.freeBytes)} MB 是删除内容后留下的空闲空间。压缩会把它还给磁盘，文档多时可能需要几秒。`}</p>
       <div className="row">
-        <Button disabled={busy || info.freeBytes === 0} onClick={() => void compact()}>{busy ? '正在压缩…' : '压缩数据库'}</Button>
+        <Button disabled={busy} onClick={() => void compact()}>{busy ? '正在压缩…' : '压缩数据库'}</Button>
         {error && <span className="error">{error}</span>}
       </div>
     </>

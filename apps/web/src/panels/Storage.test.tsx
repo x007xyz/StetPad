@@ -20,7 +20,7 @@ it('shows the free space and compacts the database', async () => {
     await act(async () => button.click())
     expect(fetchMock).toHaveBeenCalledWith('/api/storage/compact', expect.objectContaining({ method: 'POST' }))
     expect(container.textContent).toContain('数据库 1.0 MB，其中 0.0 MB')
-    expect(button.disabled).toBe(true)
+    expect(button.disabled).toBe(false)
   } finally {
     act(() => root.unmount())
     document.body.replaceChildren()

@@ -67,7 +67,8 @@
 - 扫描件 PDF 识别：只用替身测过，没有用真实模型跑过。
 - AI 改图、视频 AI 转写：需要 OpenAI / Google 密钥并产生费用，没有实际调用过。
 - 离线 draw.io：下载和打包流程没有完整走过一遍。
-- 代码签名与 Windows 安装包：本机没有证书，也无法交叉编译；CI 工作流已写好，还没有在真实 runner 上运行过。
+- 代码签名：没有证书，签名步骤没有实际跑过。没有签名时，macOS 不能自动安装更新，Windows 会显示 SmartScreen 警告。
+- 发布与自动更新：release 工作流和更新检查还没有在真实的 GitHub Release 上走过一遍。
 - 系统输入法：组合输入用浏览器协议模拟验证过，没有用搜狗、苹果拼音等具体输入法试过。
 - Agent 重复修改同一处时，结果正确，但不是最简形式（例如先提议删除、再提议恢复同样的文字，会表现为"保留删除 + 重新插入"）。
 
@@ -91,6 +92,10 @@ open "release/mac-arm64/Stetpad.app"
 ```
 
 桌面应用不需要账号，文档保存在本机的用户数据目录。
+
+`npm run dist` 生成安装包：macOS 是 dmg 和 zip，Windows 是 NSIS 安装程序，Linux 是 AppImage，都放在 `desktop/release/`。
+
+发布新版本：先改 `desktop/package.json` 的 `version`，再推送同名标签（如 `v0.2.0`）。[release 工作流](.github/workflows/release.yml)会在三个平台上打包，把安装包和更新清单（`latest*.yml`）上传到一个草稿 GitHub Release。把草稿发布出去之后，已安装的应用启动时就能检查到更新。设置 `AIW_UPDATE_URL` 可以改用自己的更新源（electron-updater 的 generic 格式）。自动更新在 macOS 上要求签过名的应用，在 Linux 上只支持 AppImage。
 
 开发时也可以不打包，直接在浏览器里用：
 

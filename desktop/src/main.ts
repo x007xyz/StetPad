@@ -160,15 +160,18 @@ async function handleDeepLink(rawUrl: string): Promise<void> {
 }
 
 /**
- * Auto-update. Only in a packaged build, and only when a release feed is
- * configured (AIW_UPDATE_URL). macOS additionally requires a signed build.
+ * Auto-update from the GitHub releases in `build.publish` (packed into app-update.yml),
+ * or from a generic feed in AIW_UPDATE_URL. Only in a packaged build; macOS also needs
+ * a signed build, and Linux an AppImage.
  */
 async function checkForUpdates(): Promise<void> {
   const feed = process.env.AIW_UPDATE_URL
-  if (!app.isPackaged || !feed) return
+  if (!app.isPackaged) return
+  if (!feed && !fs.existsSync(join(process.resourcesPath, 'app-update.yml'))) return
+  if (process.platform === 'linux' && !process.env.APPIMAGE) return
   try {
     const { autoUpdater } = await import('electron-updater')
-    autoUpdater.setFeedURL({ provider: 'generic', url: feed })
+    if (feed) autoUpdater.setFeedURL({ provider: 'generic', url: feed })
     autoUpdater.on('update-downloaded', async (info) => {
       const zh = await rendererInChinese(BrowserWindow.getAllWindows()[0] ?? null)
       const r = await dialog.showMessageBox({

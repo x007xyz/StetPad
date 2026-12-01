@@ -4,18 +4,19 @@ import { fmtTime } from '../api'
 import { Button } from '../components/ui/button'
 import { MentionInput, renderMentions } from '../MentionInput'
 
-export function CommentsPanel({ list, focusId, aiHint, onReply, onResolve, onDelete, onFocus }: {
+export function CommentsPanel({ list, focusId, aiHint, drafts, onDraftChange, onReply, onResolve, onDelete, onFocus }: {
   list: CommentView[]
   /** A comment to bring into view (from a deep link). */
   focusId?: string | null
   /** Shown after a comment or reply asked @AI. */
   aiHint: boolean
+  drafts: Record<string, string>
+  onDraftChange: (id: string, text: string) => void
   onReply: (id: string, text: string) => void
   onResolve: (id: string, resolved: boolean) => void
   onDelete: (id: string) => void
   onFocus: (id: string) => void
 }) {
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [showResolved, setShowResolved] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const open = list.filter((c) => !c.resolved)
@@ -64,13 +65,12 @@ export function CommentsPanel({ list, focusId, aiHint, onReply, onResolve, onDel
               const t = (drafts[c.id] ?? '').trim()
               if (!t) return
               onReply(c.id, t)
-              setDrafts({ ...drafts, [c.id]: '' })
             }}>
               <MentionInput
                 aria-label="回复"
                 placeholder="回复…"
                 value={drafts[c.id] ?? ''}
-                onChange={(v) => setDrafts({ ...drafts, [c.id]: v })}
+                onChange={(v) => onDraftChange(c.id, v)}
               />
               <Button type="submit" variant="default" size="sm" disabled={!(drafts[c.id] ?? '').trim()}>发送</Button>
               <button className="link" type="button" onClick={() => onResolve(c.id, !c.resolved)}>{c.resolved ? '重新打开' : '解决'}</button>

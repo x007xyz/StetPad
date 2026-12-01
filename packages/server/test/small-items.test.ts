@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { startServer, type RunningServer, type ServerConfig } from '../src'
+import { appCsp } from '../src/app'
 import { clearImageModelCache, listImageModels, priceLabel, recommendedImageModel, type ImageModelInfo } from '../src/images'
 import type { ModelScope } from '../src/models'
 import { DRAWIO_VERSION, drawioUrl, unsafeEntry } from '../../../desktop/scripts/fetch-drawio.mjs'
@@ -76,6 +77,21 @@ describe('draw.io served from drawioDir', () => {
 
   it('still serves the web app elsewhere', async () => {
     expect(await (await fetch(`${served.base}/some/page`)).text()).toContain('id="root"')
+  })
+
+  it('serves the web app with a CSP that only runs its own scripts', async () => {
+    const res = await fetch(`${spa.base}/`)
+    const csp = res.headers.get('content-security-policy') ?? ''
+    expect(csp).toContain("script-src 'self'")
+    expect(csp).toContain(`connect-src 'self' ws://127.0.0.1:${spa.server.port} ws://localhost:${spa.server.port}`)
+    expect(csp).toContain("object-src 'none'")
+    expect((await fetch(`${served.base}/drawio/index.html`)).headers.get('content-security-policy')).toBeNull()
+  })
+
+  it('lets a non-https draw.io origin be framed', () => {
+    expect(appCsp(1, 'http://draw.local:8080/x')).toContain("frame-src 'self' https: http://draw.local:8080")
+    expect(appCsp(1, 'https://draw.example.test/')).toContain("frame-src 'self' https:;")
+    expect(appCsp(1, 'not a url')).toContain("frame-src 'self' https:;")
   })
 
   it('/api/config points at this server when drawioDir is set', async () => {

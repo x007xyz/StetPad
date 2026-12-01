@@ -1,7 +1,7 @@
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
-import { isEmbedUrl, MAX_IMPORT_BLOCKS, safeHref, safeImageSrc, safeVideoSrc } from '@stetpad/clip'
-import { BLOCK_TYPES, blocks as yBlocks, type CommentView, footnoteAttr, insertBlock, listComments, newBlockId, newChangeId, projectBlocks, trackedInsertBlock } from '@stetpad/crdt'
+import { MAX_IMPORT_BLOCKS } from '@stetpad/clip'
+import { blocks as yBlocks, type CommentView, insertBlock, listComments, newBlockId, newChangeId, projectBlocks, trackedInsertBlock } from '@stetpad/crdt'
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { createHash, randomBytes } from 'node:crypto'
@@ -13,9 +13,9 @@ import { Readable } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import * as Y from 'yjs'
 import { AgentRuntime, cleanContext, contextNote, PRESETS } from './agent'
-import { AssetFiles, newAssetId, parseRange, TooLargeError, type AssetKind } from './assets'
+import { AssetFiles, newAssetId, parseRange, TooLargeError } from './assets'
 import { collectAssets, referencedAssetIds } from './gc'
-import { Collab, docPlainText, type VersionContent } from './collab'
+import { Collab, type VersionContent } from './collab'
 import { applyBlocks, blocksToDocx, blocksToHtml, blocksToMarkdown, docFromBlocks, fileToBlocks, pdfPageCount, renderPdfPage, type Block, type SkippedPageReason } from './content'
 import { sqliteSql, Store, type DocRow, type FolderRow, type Sql, type User } from './db'
 import { ExternalAgents, parseAgentDefs, parseStoredAgents, type AgentDef } from './external'
@@ -53,6 +53,10 @@ import { AI_MENTION, handleAiMention } from './mentions'
 import { packageInfo, packageStream, PACKAGE_MAX_BYTES, PackageError, preparePackage, receivePackage, type PackageContext } from './package'
 import { ResumableUploads, UploadGone, type UploadRecord } from './uploads'
 import { buildVtt, TRANSCRIBE_LIMIT, transcribeProviderOf, transcribeVideo, type TranscribeProvider, type Transcriber } from './transcribe'
+import { type Access, type Env, type RouteDeps } from './routes/context'
+import { registerFolderRoutes, registerSearchRoutes, registerTrashRoutes } from './routes/library'
+import { sanitizeBlocks } from './sanitize-blocks'
+import { baseType, FILE_SRC, fileKind, fileName, IMAGE_TYPES, KIND_LABEL, kindLabel, limitOfKind, sizeLabel, uploadLimitOf, VIDEO_TYPES } from './upload-types'
 
 const MAX_VERSION_LABEL_LENGTH = 200
 
@@ -108,8 +112,6 @@ class ImageRequestError extends Error {
 const NO_IMAGE_MODEL = '没有可用的图片模型：请在设置里配置 OpenAI、Google 或 OpenRouter 的密钥'
 const NO_IMAGE_EDIT_MODEL = '没有可用的图片编辑模型：请在设置里配置 OpenAI 或 OpenRouter 的密钥'
 const NO_VISION_MODEL = '没有可识别图片的模型，请在设置里选择识图模型'
-/** Uploaded-file urls of this app. The id is unguessable. */
-const FILE_SRC = /^\/files\/[\w-]+$/
 const importAssetOwner = (userId: string): string => `import:${userId}`
 
 export interface RunningServer {
@@ -127,163 +129,6 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const trashDaysFromEnv = (raw: string | undefined): number => {
   const n = raw && raw.trim() !== '' ? Number(raw) : NaN
   return Number.isFinite(n) && n >= 0 ? n : 30
-}
-
-/** What the caller may do with a document or folder. Only its owner can reach one. */
-type Access = 'owner'
-type Env = { Variables: { user: User; token: string } }
-const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'])
-const VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg'])
-/** Office documents, archives and text. Served as downloads (PDFs inline), never run. Keep in sync with the web app. */
-const ATTACHMENT_TYPES = new Set([
-  'application/pdf',
-  'application/zip',
-  'application/x-zip-compressed',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'application/vnd.ms-excel',
-  'text/plain',
-  'text/csv',
-  'text/markdown',
-  'application/json',
-])
-/** Subtitle files (WebVTT) made by transcription, or uploaded. */
-const TEXT_TYPES = new Set(['text/vtt'])
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024
-const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
-const MAX_TEXT_BYTES = 5 * 1024 * 1024
-const KIND_LABEL: Record<AssetKind, string> = { image: '图片', video: '视频', file: '附件', text: '字幕' }
-/** The kind of an upload's MIME type, or null when the server does not take it. */
-const fileKind = (mime: string): AssetKind | null =>
-  IMAGE_TYPES.has(mime) ? 'image' : VIDEO_TYPES.has(mime) ? 'video' : ATTACHMENT_TYPES.has(mime) ? 'file' : TEXT_TYPES.has(mime) ? 'text' : null
-const trimmed = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
-/** Largest accepted upload of this kind, in bytes. */
-const limitOfKind = (kind: AssetKind, maxVideo: number): number =>
-  kind === 'image' ? MAX_IMAGE_BYTES : kind === 'video' ? maxVideo : kind === 'text' ? MAX_TEXT_BYTES : MAX_ATTACHMENT_BYTES
-/** Largest accepted upload of this type, in bytes; null when the type is not accepted. */
-const uploadLimitOf = (mime: string, maxVideo: number): number | null => {
-  const kind = fileKind(mime)
-  return kind ? limitOfKind(kind, maxVideo) : null
-}
-const sizeLabel = (bytes: number): string =>
-  bytes >= 1024 ** 3 ? `${bytes / 1024 ** 3}GB` : bytes >= 1024 ** 2 ? `${Math.round(bytes / 1024 ** 2)}MB` : `${bytes}B`
-/** A multipart file name or an `x-file-name` header (URI-encoded), trimmed to 255 characters. */
-const fileName = (raw: string | undefined): string | null => {
-  if (!raw) return null
-  let name = raw
-  try {
-    name = decodeURIComponent(raw)
-  } catch {
-    // Not valid URI encoding: keep it as sent.
-  }
-  return name.slice(0, 255) || null
-}
-const baseType = (raw: string): string => raw.split(';')[0]!.trim().toLowerCase()
-const kindLabel = (mime: string): string => {
-  const kind = fileKind(mime)
-  return kind ? KIND_LABEL[kind] : '文件'
-}
-
-const ALLOWED_BLOCK_TYPES: ReadonlySet<string> = new Set(BLOCK_TYPES)
-const ALLOWED_MARKS = new Set(['bold', 'italic', 'underline', 'strike', 'code', 'highlight', 'link', 'math', 'footnote'])
-function sanitizeBlocks(raw: unknown[]): Block[] {
-  const out: Block[] = []
-  for (const item of raw.slice(0, MAX_IMPORT_BLOCKS)) {
-    if (!item || typeof item !== 'object') continue
-    const b = item as Record<string, unknown>
-    const type = typeof b.type === 'string' && ALLOWED_BLOCK_TYPES.has(b.type) ? b.type : 'paragraph'
-    const rawAttrs = b.attrs && typeof b.attrs === 'object' ? (b.attrs as Record<string, unknown>) : {}
-    const attrs: Record<string, unknown> = {}
-    if (type === 'heading') attrs.level = Math.min(3, Math.max(1, Math.round(Number(rawAttrs.level) || 1)))
-    else if (type === 'bulletItem' || type === 'orderedItem' || type === 'paragraph') {
-      const indent = Number(rawAttrs.indent ?? 0)
-      if (Number.isFinite(indent) && indent > 0) attrs.indent = Math.min(6, Math.round(indent))
-    } else if (type === 'taskItem') {
-      attrs.checked = !!rawAttrs.checked
-      attrs.indent = Math.min(6, Math.max(0, Math.round(Number(rawAttrs.indent) || 0)))
-    } else if (type === 'codeBlock') {
-      attrs.language = typeof rawAttrs.language === 'string' ? rawAttrs.language.slice(0, 40) : ''
-    } else if (type === 'image') {
-      const src = safeImageSrc(typeof rawAttrs.src === 'string' ? rawAttrs.src : null)
-      if (!src) continue
-      attrs.src = src
-      attrs.alt = typeof rawAttrs.alt === 'string' ? rawAttrs.alt.slice(0, 500) : ''
-      attrs.caption = typeof rawAttrs.caption === 'string' ? rawAttrs.caption.slice(0, 500) : ''
-      const w = Number(rawAttrs.width)
-      if (Number.isFinite(w) && w >= 10 && w < 100) attrs.width = Math.round(w)
-    } else if (type === 'video') {
-      const rawSrc = typeof rawAttrs.src === 'string' ? rawAttrs.src : ''
-      const kind = rawAttrs.kind === 'embed' ? 'embed' : 'file'
-      const src = kind === 'embed' ? (isEmbedUrl(rawSrc) ? rawSrc : null) : safeVideoSrc(rawSrc)
-      if (!src) continue
-      attrs.src = src
-      attrs.kind = kind
-      attrs.title = typeof rawAttrs.title === 'string' ? rawAttrs.title.slice(0, 300) : ''
-      attrs.caption = typeof rawAttrs.caption === 'string' ? rawAttrs.caption.slice(0, 500) : ''
-      // Poster frame and subtitles: uploaded files of the document, or nothing.
-      attrs.poster = typeof rawAttrs.poster === 'string' && kind === 'file' && FILE_SRC.test(rawAttrs.poster) ? rawAttrs.poster : ''
-      attrs.captions = typeof rawAttrs.captions === 'string' && kind === 'file' && FILE_SRC.test(rawAttrs.captions) ? rawAttrs.captions : ''
-    } else if (type === 'file') {
-      const src = typeof rawAttrs.src === 'string' && FILE_SRC.test(rawAttrs.src) ? rawAttrs.src : null
-      if (!src) continue
-      attrs.src = src
-      attrs.name = trimmed(rawAttrs.name, 255)
-      attrs.mime = trimmed(rawAttrs.mime, 100)
-      const size = Number(rawAttrs.size)
-      attrs.size = Number.isFinite(size) && size >= 0 ? Math.round(size) : 0
-    } else if (type === 'linkCard') {
-      const url = typeof rawAttrs.url === 'string' && /^https?:\/\//i.test(rawAttrs.url) ? safeHref(rawAttrs.url.slice(0, 2048)) : null
-      if (!url) continue
-      attrs.url = url
-      attrs.title = trimmed(rawAttrs.title, 300)
-      attrs.description = trimmed(rawAttrs.description, 500)
-      attrs.site = trimmed(rawAttrs.site, 100)
-      attrs.image = typeof rawAttrs.image === 'string' && FILE_SRC.test(rawAttrs.image) ? rawAttrs.image : ''
-    } else if (type === 'drawio') {
-      if (typeof rawAttrs.xml !== 'string') continue
-      attrs.xml = rawAttrs.xml
-      if (typeof rawAttrs.preview === 'string') {
-        const p = safeImageSrc(rawAttrs.preview)
-        if (p) attrs.preview = p
-      }
-      if (typeof rawAttrs.caption === 'string') attrs.caption = rawAttrs.caption.slice(0, 500)
-    } else if (type === 'table') {
-      if (typeof rawAttrs.rows === 'string') attrs.rows = rawAttrs.rows
-      else if (Array.isArray(rawAttrs.rows)) attrs.rows = JSON.stringify(rawAttrs.rows)
-      else continue
-    }
-
-    const delta: Block['delta'] = []
-    if (Array.isArray(b.delta)) {
-      for (const run of b.delta) {
-        if (!run || typeof run !== 'object') continue
-        const r = run as Record<string, unknown>
-        if (typeof r.insert !== 'string' || !r.insert) continue
-        const rawMarks = r.attributes && typeof r.attributes === 'object' ? (r.attributes as Record<string, unknown>) : null
-        let cleanMarks: Record<string, unknown> | undefined
-        if (rawMarks) {
-          for (const [k, v] of Object.entries(rawMarks)) {
-            if (!ALLOWED_MARKS.has(k)) continue
-            if (k === 'link') {
-              const href = v && typeof v === 'object' ? safeHref(String((v as { href?: unknown }).href ?? '')) : null
-              if (href) (cleanMarks ??= {}).link = { href }
-            } else if (k === 'footnote') {
-              const footnote = footnoteAttr(rawMarks)
-              if (footnote) (cleanMarks ??= {}).footnote = footnote
-            } else {
-              // Inline math is `math: true`, as the importers write it; the other marks carry no attributes.
-              (cleanMarks ??= {})[k] = k === 'math' ? true : {}
-            }
-          }
-        }
-        delta.push(cleanMarks ? { insert: r.insert, attributes: cleanMarks } : { insert: r.insert })
-      }
-    }
-    out.push({ type, attrs, delta })
-  }
-  return out
 }
 
 export async function startServer(config: ServerConfig): Promise<RunningServer> {
@@ -625,6 +470,13 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return { doc, access }
   }
   const notFound = (c: Context<Env>) => c.json({ error: 'not found' }, 404)
+  /** The folder, if the caller owns it; null otherwise. */
+  const folderFor = async (c: Context<Env>, id: string): Promise<{ folder: FolderRow; access: Access } | null> => {
+    const folder = await store.getFolder(id)
+    if (!folder || folder.user_id !== c.get('user').id) return null
+    return { folder, access: 'owner' }
+  }
+  const routeDeps: RouteDeps = { store, agent, collab, docFor, folderFor, notFound, purgeDoc }
 
   api.get('/me', (c) => c.json({ user: c.get('user') }))
 
@@ -704,44 +556,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return c.json({ ok: true })
   })
 
-  // --- trash
-  api.get('/trash', async (c) => c.json(await store.listTrash(c.get('user').id)))
-  /** A trashed document the caller created. Anything else is not found. */
-  const trashedOwn = async (c: Context<Env>): Promise<DocRow | null> => {
-    const doc = await store.getDocAny(c.req.param('id') ?? '')
-    if (!doc || !doc.deleted_at || doc.user_id !== c.get('user').id) return null
-    return doc
-  }
-  api.post('/docs/:id/restore', async (c) => {
-    const doc = await trashedOwn(c)
-    if (!doc) return notFound(c)
-    await store.restoreDoc(doc.id)
-    return c.json({ ok: true })
-  })
-  api.delete('/docs/:id/purge', async (c) => {
-    const doc = await trashedOwn(c)
-    if (!doc) return notFound(c)
-    await purgeDoc(doc.id)
-    return c.json({ ok: true })
-  })
-
-  // --- search
-  /** Backfill search text that is missing or was generated by an older extractor. */
-  const backfillSearchText = async (userId: string): Promise<void> => {
-    for (const id of await store.docsNeedingText(userId)) {
-      const { state, updates } = await store.loadState(id)
-      const doc = new Y.Doc()
-      if (state) Y.applyUpdate(doc, state)
-      for (const u of updates) Y.applyUpdate(doc, u)
-      await store.fillDocText(id, docPlainText(doc))
-    }
-  }
-  api.get('/search', async (c) => {
-    const q = (c.req.query('q') ?? '').trim()
-    if (!q) return c.json({ results: [] })
-    await backfillSearchText(c.get('user').id)
-    return c.json({ results: await store.searchDocs(c.get('user').id, q) })
-  })
+  registerTrashRoutes(api, routeDeps)
+  registerSearchRoutes(api, routeDeps)
 
   // --- AI mentions: a comment that says @AI asks the AI to act on it
   api.post('/docs/:id/comments/:cid/notify', async (c) => {
@@ -775,51 +591,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return c.json({ ai })
   })
 
-  // --- folders (one level, owned by their creator)
-  /** The folder, if the caller owns it; null otherwise. */
-  const folderFor = async (c: Context<Env>, id: string): Promise<{ folder: FolderRow; access: Access } | null> => {
-    const folder = await store.getFolder(id)
-    if (!folder || folder.user_id !== c.get('user').id) return null
-    return { folder, access: 'owner' }
-  }
-  api.get('/folders', async (c) => c.json(await store.listFolders(c.get('user').id)))
-  api.post('/folders', async (c) => {
-    const body = (await c.req.json<{ name?: unknown } | null>().catch(() => null)) ?? {}
-    if (body.name !== undefined && typeof body.name !== 'string') return c.json({ error: '文件夹名称必须是字符串' }, 400)
-    return c.json(await store.createFolder(c.get('user').id, body.name?.trim().slice(0, 80) || '新建文件夹'))
-  })
-  api.get('/folders/:id', async (c) => {
-    const f = await folderFor(c, c.req.param('id'))
-    return f ? c.json({ ...f.folder, access: f.access, docs: await store.listFolderDocs(f.folder.id) }) : notFound(c)
-  })
-  api.patch('/folders/:id', async (c) => {
-    const f = await folderFor(c, c.req.param('id'))
-    if (!f) return notFound(c)
-    const body = await c.req.json<{ name?: unknown }>().catch(() => null)
-    if (!body || typeof body !== 'object') return c.json({ error: 'bad request' }, 400)
-    if (body.name !== undefined && typeof body.name !== 'string') return c.json({ error: '文件夹名称必须是字符串' }, 400)
-    await store.renameFolder(f.folder.id, body.name?.trim().slice(0, 80) || '新建文件夹')
-    return c.json({ ok: true })
-  })
-  api.delete('/folders/:id', async (c) => {
-    const f = await folderFor(c, c.req.param('id'))
-    if (!f) return notFound(c)
-    if (agent.activeRun(AgentRuntime.folderKey(f.folder.id))) return c.json({ error: 'AI 任务运行中，暂不能删除' }, 409)
-    await store.deleteFolder(f.folder.id) // its documents move to the root
-    return c.json({ ok: true })
-  })
-  api.put('/docs/:id/folder', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    const body = await c.req.json<{ folderId?: unknown }>().catch(() => null)
-    if (!body || typeof body !== 'object') return c.json({ error: 'bad request' }, 400)
-    const { folderId } = body
-    if (folderId !== undefined && folderId !== null && typeof folderId !== 'string') return c.json({ error: '文件夹 ID 必须是字符串或 null' }, 400)
-    if (folderId && !(await folderFor(c, folderId))) return notFound(c)
-    if (d.doc.folder_id && agent.activeRun(AgentRuntime.folderKey(d.doc.folder_id))) return c.json({ error: 'AI 任务运行中，暂不能移动文档' }, 409)
-    await store.setDocFolder(d.doc.id, folderId || null)
-    return c.json({ ok: true })
-  })
+  registerFolderRoutes(api, routeDeps)
 
   // --- images and videos. multipart/form-data with a `file` field, or the raw body with the type in Content-Type.
   /**

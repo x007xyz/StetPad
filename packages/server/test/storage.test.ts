@@ -37,6 +37,8 @@ describe('database compaction', () => {
     const after = await call('/storage/compact', 'POST')
     expect(after.freeBytes).toBe(0)
     expect(after.bytes).toBeLessThan(before.bytes - 1024 * 1024)
+    // The size counts the write-ahead log, which compacting truncates.
+    expect(before.bytes).toBeGreaterThan(before.freeBytes)
     expect(await store.getDoc(doc.id)).toBeTruthy()
   })
 })

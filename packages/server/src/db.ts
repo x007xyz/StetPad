@@ -36,6 +36,8 @@ export interface Sql {
   run(sql: string, params?: unknown[]): Promise<void>
   all<T>(sql: string, params?: unknown[]): Promise<T[]>
   close(): Promise<void>
+  /** Writes a consistent copy of the whole database to `file`. */
+  backup?(file: string): Promise<void>
   /** Column types for the SQLite engine. */
   types: { blob: string; serial: string; int: string }
 }
@@ -62,6 +64,7 @@ export async function sqliteSql(dataDir: string): Promise<Sql> {
     run: async (sql, params) => void db.prepare(sql).run(...bind(params)),
     all: async <T>(sql: string, params?: unknown[]) => db.prepare(sql).all(...bind(params)) as T[],
     close: async () => void db.close(),
+    backup: async (file) => void (await db.backup(file)),
   }
 }
 

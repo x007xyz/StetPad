@@ -330,7 +330,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       return null
     }
     const s = config.secrets
-    if (s?.secure?.() && s.sealedSecurely && !s.sealedSecurely(stored)) await store.setSetting(userId, `key:${keyName}`, seal(plain))
+    if (s?.secure?.() && s.sealedSecurely && !s.sealedSecurely(stored)) await store.replaceSettingSecurely(userId, `key:${keyName}`, seal(plain))
     return plain
   }
 

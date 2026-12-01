@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -62,6 +62,9 @@ describe('key storage', () => {
       const res = await fetch(`http://127.0.0.1:${server.port}/api/models`, { headers: { authorization: `Bearer ${server.token}` } })
       expect(((await res.json()) as { keysEncrypted: boolean }).keysEncrypted).toBe(true)
       expect(await store.getSetting(user.id, 'key:DEEPSEEK_API_KEY')).toBe('strong:sk-old')
+      // The weak copy is gone from the database file and the write-ahead log.
+      const onDisk = ['', '-wal'].map((s) => join(dir, 'stetpad.sqlite' + s)).filter(existsSync).map((f) => readFileSync(f).toString('latin1')).join('')
+      expect(onDisk).not.toContain('weak:sk-old')
     } finally {
       await server.close()
       rmSync(dir, { recursive: true, force: true })

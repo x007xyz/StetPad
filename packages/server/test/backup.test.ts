@@ -70,11 +70,19 @@ describe('database backups', () => {
     }
   })
 
+  it('backs up on close when a backup is due, and only then', async () => {
+    const dir = tmp('aiw-backup-close-')
+    await (await startServer({ dataDir: dir, port: 0, assetGc: false })).close()
+    expect(listBackups(join(dir, 'backups'))).toHaveLength(1)
+    await (await startServer({ dataDir: dir, port: 0, assetGc: false })).close()
+    expect(listBackups(join(dir, 'backups'))).toHaveLength(1)
+  })
+
   it('does nothing when backups are off', async () => {
     const dir = tmp('aiw-backup-off-')
     const server = await startServer({ dataDir: dir, port: 0, assetGc: false, backup: false })
-    servers.push(server)
     expect(await server.backupNow()).toBeNull()
+    await server.close()
     expect(existsSync(join(dir, 'backups'))).toBe(false)
   })
 })

@@ -90,7 +90,7 @@ export interface ServerConfig {
   assetGraceDays?: number
   /**
    * Copies of the database, taken when the newest one is older than `everyHours` (checked 10 minutes after
-   * start, then hourly). Default: `backups` in `dataDir`, every 24 hours, the newest 7 kept. False turns them off.
+   * start, then hourly, and on close). Default: `backups` in `dataDir`, every 24 hours, the newest 7 kept. False turns them off.
    */
   backup?: false | { dir?: string; everyHours?: number; keep?: number }
   /** Transport for link previews (tests). Default: the global fetch. */
@@ -2159,6 +2159,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       const closed = new Promise<void>((r) => http.close(() => r()))
       http.closeAllConnections?.()
       await closed
+      // Sessions shorter than the first check still leave a copy behind.
+      if (backup && backupDue(backup.dir, backup.everyMs)) await backupNow().catch((err) => console.error('[backup] failed', err))
       await store.close()
     },
   }

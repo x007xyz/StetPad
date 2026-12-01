@@ -39,6 +39,7 @@ import {
   resolveModel,
   type Capability,
   type CustomProviderInput,
+  type ModelInfo,
   type ModelScope,
   type Role,
 } from './models'
@@ -348,9 +349,11 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   /** The model a role resolves to for a user now, or null when none is offered. */
   const resolveRole = async (userId: string, role: Role): Promise<string | null> =>
     (await roleState(role, await keysFor(userId), await savedRoles(userId), imageFetch)).effective
-  /** The model a user's runs use when they do not pick one, as the run routes choose it. */
-  const defaultModelFor = async (userId: string): Promise<string | undefined> =>
-    (await store.getSetting(userId, 'model')) ?? listModels(await keysFor(userId))[0]?.id
+  const defaultModelFor = async (userId: string, models?: readonly ModelInfo[]): Promise<string | undefined> => {
+    const available = models ?? listModels(await keysFor(userId))
+    const saved = await store.getSetting(userId, 'model')
+    return available.find((m) => m.id === saved)?.id ?? available[0]?.id
+  }
   const agent = new AgentRuntime(
     store,
     collab,
@@ -1352,7 +1355,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const user = c.get('user')
     const scope = await keysFor(user.id)
     const models = listModels(scope)
-    const saved = await store.getSetting(user.id, 'model')
+    const defaultModel = await defaultModelFor(user.id, models)
     const providers = []
     for (const p of providerKeyNames()) providers.push({ ...p, hasSavedKey: !!(await store.getSetting(user.id, `key:${p.keyName}`)) })
     // Keys of custom providers are never returned, only whether one is saved.
@@ -1360,7 +1363,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const userAgents = parseStoredAgents(await store.getSetting(user.id, 'external-agents'))
     return c.json({
       models,
-      default: models.find((m) => m.id === saved)?.id ?? models[0]?.id ?? null,
+      default: defaultModel ?? null,
       providers,
       providerList: describeProviders(scope),
       customProviders,
@@ -1888,7 +1891,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (!body || typeof body !== 'object') return c.json({ error: 'bad request' }, 400)
     if (body.instruction !== undefined && typeof body.instruction !== 'string') return c.json({ error: '指令必须是字符串' }, 400)
     const user = c.get('user')
-    const modelId = body.modelId ?? (await store.getSetting(user.id, 'model')) ?? listModels(await keysFor(user.id))[0]?.id
+    const modelId = body.modelId ?? (await defaultModelFor(user.id))
     if (!modelId) return c.json({ error: '没有可用的模型，请先在设置里配置密钥' }, 400)
     if (!body.instruction?.trim() && !body.preset) return c.json({ error: '请输入指令' }, 400)
     const context = cleanContext(body.context)
@@ -1930,7 +1933,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (!body || typeof body !== 'object') return c.json({ error: 'bad request' }, 400)
     if (body.instruction !== undefined && typeof body.instruction !== 'string') return c.json({ error: '指令必须是字符串' }, 400)
     const user = c.get('user')
-    const modelId = body.modelId ?? (await store.getSetting(user.id, 'model')) ?? listModels(await keysFor(user.id))[0]?.id
+    const modelId = body.modelId ?? (await defaultModelFor(user.id))
     if (!modelId) return c.json({ error: '没有可用的模型，请先在设置里配置密钥' }, 400)
     if (!body.instruction?.trim()) return c.json({ error: '请输入指令' }, 400)
     const context = cleanContext(body.context)

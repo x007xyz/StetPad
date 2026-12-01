@@ -473,6 +473,13 @@ export function App() {
             {clipOverflowNotice(result.omittedBlockCount)}
           </p>
         )}
+        {result.aiError && (
+          <p role="alert" className="m-0 rounded-lg border border-[var(--border)] bg-[var(--soft)] p-2 text-xs text-[var(--ink)]">
+            <span className="font-medium">AI 提炼没有启动</span>
+            <br />
+            {result.aiError}
+          </p>
+        )}
         <div className="mt-2 flex gap-2">
           <button
             type="button"

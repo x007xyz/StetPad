@@ -89,6 +89,7 @@ export interface ClipExecutionResult {
   docId?: string
   folderId?: string
   runId?: string
+  aiError?: string
   changeId?: string | null
   uploadedImages: number
   skippedImages: number

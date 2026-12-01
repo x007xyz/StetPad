@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startServer, type RunningServer } from '../src'
+import { Store, sqliteSql } from '../src/db'
 import { catalogEntry } from '../src/provider-catalog'
 import { stubAgentDiscovery } from './stub-agent-discovery'
 
@@ -37,6 +38,30 @@ describe('key storage', () => {
     try {
       const res = await fetch(`http://127.0.0.1:${server.port}/api/models`, { headers: { authorization: `Bearer ${server.token}` } })
       expect(((await res.json()) as { keysEncrypted: boolean }).keysEncrypted).toBe(encrypted)
+    } finally {
+      await server.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('seals keys saved without a keychain again once one is available', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aiw-keys-'))
+    const sql = await sqliteSql(dir)
+    const store = new Store(sql)
+    await store.init()
+    const user = await store.ensureLocalUser()
+    await store.setSetting(user.id, 'key:DEEPSEEK_API_KEY', 'weak:sk-old')
+    const secrets = {
+      encrypt: (s: string) => 'strong:' + s,
+      decrypt: (s: string) => s.replace(/^(weak|strong):/, ''),
+      secure: () => true,
+      sealedSecurely: (s: string) => s.startsWith('strong:'),
+    }
+    const server = await startServer({ dataDir: dir, port: 0, sql, secrets })
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.port}/api/models`, { headers: { authorization: `Bearer ${server.token}` } })
+      expect(((await res.json()) as { keysEncrypted: boolean }).keysEncrypted).toBe(true)
+      expect(await store.getSetting(user.id, 'key:DEEPSEEK_API_KEY')).toBe('strong:sk-old')
     } finally {
       await server.close()
       rmSync(dir, { recursive: true, force: true })

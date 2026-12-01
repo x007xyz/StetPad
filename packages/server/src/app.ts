@@ -71,6 +71,8 @@ export interface ServerConfig {
     decrypt: (stored: string) => string
     /** False when `encrypt` cannot protect keys (no usable OS keychain) and stores them as written. */
     secure?: () => boolean
+    /** False for a value stored without a usable keychain, so it is sealed again once one is available. */
+    sealedSecurely?: (stored: string) => boolean
   }
   /** An already opened database (tests). Default: a SQLite file in `dataDir`. */
   sql?: Sql
@@ -316,26 +318,28 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return user && doc && doc.user_id === user.id ? { user, readOnly: false } : null
   })
 
+  /** A saved key, sealed again when it was stored before a keychain became available. */
+  const readKey = async (userId: string, keyName: string): Promise<string | null> => {
+    const stored = await store.getSetting(userId, `key:${keyName}`)
+    if (!stored) return null
+    let plain: string
+    try {
+      plain = unseal(stored)
+    } catch {
+      // An unreadable saved key is treated as absent.
+      return null
+    }
+    const s = config.secrets
+    if (s?.secure?.() && s.sealedSecurely && !s.sealedSecurely(stored)) await store.setSetting(userId, `key:${keyName}`, seal(plain))
+    return plain
+  }
+
   const keysFor = async (userId: string): Promise<ModelScope> => {
     const saved = new Map<string, string>()
-    for (const { keyName } of providerKeyNames()) {
-      const stored = await store.getSetting(userId, `key:${keyName}`)
-      if (!stored) continue
-      try {
-        saved.set(keyName, unseal(stored))
-      } catch {
-        // An unreadable saved key is treated as absent.
-      }
-    }
     const custom = parseStoredProviders(await store.getSetting(userId, 'custom-providers'))
-    for (const p of custom) {
-      const stored = await store.getSetting(userId, `key:${customKeyName(p.id)}`)
-      if (!stored) continue
-      try {
-        saved.set(customKeyName(p.id), unseal(stored))
-      } catch {
-        // An unreadable saved key is treated as absent.
-      }
+    for (const keyName of [...providerKeyNames().map((p) => p.keyName), ...custom.map((p) => customKeyName(p.id))]) {
+      const plain = await readKey(userId, keyName)
+      if (plain) saved.set(keyName, plain)
     }
     const disabledProviders = new Set(parseStored(await store.getSetting(userId, 'disabled-providers'), [] as string[], (v) => parseIdList(v, '')))
     const disabledModels = new Set(parseStored(await store.getSetting(userId, 'disabled-models'), [] as string[], (v) => parseIdList(v, '')))

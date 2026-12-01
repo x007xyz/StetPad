@@ -54,6 +54,9 @@ const secrets = {
   // On Linux without a keyring, Electron falls back to a hard-coded password, which protects nothing.
   secure: (): boolean =>
     safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text'),
+  // Chromium prefixes Linux ciphertext with v10 for the hard-coded password and v11 for a keyring.
+  sealedSecurely: (stored: string): boolean =>
+    stored.startsWith('enc:') && !(process.platform === 'linux' && Buffer.from(stored.slice(4), 'base64').subarray(0, 3).toString() === 'v10'),
 }
 
 function createWindow(): BrowserWindow | null {

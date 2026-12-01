@@ -49,6 +49,14 @@ describe('search index', () => {
     expect(await titles(store, '季度')).toEqual(['季度'])
   })
 
+  it('checks index hits against the text, for characters the index does not tell apart', async () => {
+    const { store } = await open()
+    await store.ensureLocalUser()
+    await store.createDoc('local', 'x\uFFFEyz', empty)
+    await store.createDoc('local', 'x\uFFFDyz', empty)
+    expect(await titles(store, 'x\uFFFDyz')).toEqual(['x\uFFFDyz'])
+  })
+
   it('indexes documents already in a database from before the index', async () => {
     const { dir, sql, store } = await open()
     await store.ensureLocalUser()

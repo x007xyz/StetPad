@@ -321,8 +321,10 @@ export class Store {
       from documents where id in (
         select m.doc_id from doc_fts1 f join doc_fts1_ids m on m.rid = f.rowid where doc_fts1 match ?
       ) and deleted_at is null and ${Store.SCOPE}
+      -- The index can match characters it does not tell apart (U+FFFD..U+FFFF), so hits are checked against the text.
+      and (instr(search_fold(title), ?) > 0 or instr(search_fold(text_content), ?) > 0)
       order by title_match desc, updated_at desc limit 30`,
-      [query, `"${query.replaceAll('"', '""')}"`, userId],
+      [query, `"${query.replaceAll('"', '""')}"`, userId, query, query],
     ) : await this.sql.all<Row>(
       `select * from (
         select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match

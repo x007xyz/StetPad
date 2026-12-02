@@ -667,6 +667,17 @@ export class Store {
   setSetting(userId: string, key: string, value: string): Promise<void> {
     return this.sql.run('insert into settings(user_id, key, value) values (?, ?, ?) on conflict(user_id, key) do update set value = excluded.value', [userId, key, value])
   }
+  /** Replaces a setting and overwrites the old value on disk, for secrets that were stored unprotected. */
+  async replaceSettingSecurely(userId: string, key: string, value: string): Promise<void> {
+    await this.sql.exec('pragma secure_delete = on')
+    try {
+      await this.setSetting(userId, key, value)
+      // Copies the zeroed pages into the main file and empties the write-ahead log that held the old value.
+      await this.sql.exec('pragma wal_checkpoint(truncate)')
+    } finally {
+      await this.sql.exec('pragma secure_delete = off')
+    }
+  }
 
   // --- browser clipper tokens
   private static hashToken(token: string): string {

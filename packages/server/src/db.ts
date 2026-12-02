@@ -148,6 +148,8 @@ function searchSnippet(text: string, query: string): Pick<SearchHit, 'snippet' |
  */
 export class Store {
   private last = 0
+  /** Whether the trigram index for search exists. SQLite builds without FTS5 search by scanning. */
+  private fts = false
   constructor(private sql: Sql) {}
 
   /** Strictly increasing timestamps, so "latest" is never ambiguous. */
@@ -200,6 +202,43 @@ export class Store {
     // After the column above exists, so the index can be built on it. Repeats are harmless.
     await this.sql.exec('create index if not exists assets_sha256 on assets(sha256)').catch(() => {})
     await this.migrateRunsToChats()
+    this.fts = await this.initSearchIndex()
+  }
+  /**
+   * A trigram index of the folded title and text, kept current by triggers. The ids table gives
+   * each document a stable integer key, because VACUUM may renumber the documents table's rowids.
+   * Bump the `doc_fts1` suffix when foldSearchText changes, so the index is rebuilt.
+   */
+  private async initSearchIndex(): Promise<boolean> {
+    if (await this.one(`select 1 from sqlite_master where name = 'doc_fts1'`)) return true
+    const fold = (col: string) => `search_fold(coalesce(${col}, ''))`
+    const rid = (d: string) => `(select rid from doc_fts1_ids where doc_id = ${d}.id)`
+    try {
+      // One transaction, so an interrupted backfill leaves no partial index behind.
+      await this.sql.exec(`
+        begin;
+        create table doc_fts1_ids(rid integer primary key, doc_id text not null unique);
+        create virtual table doc_fts1 using fts5(title, body, tokenize = 'trigram case_sensitive 1', content = '', contentless_delete = 1);
+        create trigger doc_fts1_ai after insert on documents begin
+          insert into doc_fts1_ids(doc_id) values (new.id);
+          insert into doc_fts1(rowid, title, body) values (${rid('new')}, ${fold('new.title')}, ${fold('new.text_content')});
+        end;
+        create trigger doc_fts1_au after update of title, text_content on documents begin
+          update doc_fts1 set title = ${fold('new.title')}, body = ${fold('new.text_content')} where rowid = ${rid('new')};
+        end;
+        create trigger doc_fts1_ad after delete on documents begin
+          delete from doc_fts1 where rowid = ${rid('old')};
+          delete from doc_fts1_ids where doc_id = old.id;
+        end;
+        insert into doc_fts1_ids(doc_id) select id from documents;
+        insert into doc_fts1(rowid, title, body) select m.rid, ${fold('d.title')}, ${fold('d.text_content')} from doc_fts1_ids m join documents d on d.id = m.doc_id;
+        commit;
+      `)
+      return true
+    } catch {
+      await this.sql.exec('rollback').catch(() => {})
+      return false
+    }
   }
   /** Runs from before conversations existed go into one chat per document. Safe to repeat. */
   private async migrateRunsToChats(): Promise<void> {
@@ -299,7 +338,18 @@ export class Store {
   async searchDocs(userId: string, q: string): Promise<SearchHit[]> {
     const query = foldSearchText(q)
     if (!query) return []
-    const rows = await this.sql.all<DocRow & { text_content: string | null; title_match: number }>(
+    type Row = DocRow & { text_content: string | null; title_match: number }
+    // Trigrams need at least three characters; shorter queries scan.
+    const rows = this.fts && [...query].length >= 3 ? await this.sql.all<Row>(
+      `select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
+      from documents where id in (
+        select m.doc_id from doc_fts1 f join doc_fts1_ids m on m.rid = f.rowid where doc_fts1 match ?
+      ) and deleted_at is null and ${Store.SCOPE}
+      -- The index can match characters it does not tell apart (U+FFFD..U+FFFF), so hits are checked against the text.
+      and (instr(search_fold(title), ?) > 0 or instr(search_fold(text_content), ?) > 0)
+      order by title_match desc, updated_at desc limit 30`,
+      [query, `"${query.replaceAll('"', '""')}"`, userId, query, query],
+    ) : await this.sql.all<Row>(
       `select * from (
         select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
         from documents where deleted_at is null and ${Store.SCOPE}

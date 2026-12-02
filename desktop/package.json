@@ -5,6 +5,7 @@
   "license": "AGPL-3.0-only",
   "description": "Stetpad desktop app",
   "author": "Stetpad",
+  "homepage": "https://github.com/x007xyz/StetPad",
   "main": "dist/main.cjs",
   "scripts": {
     "build": "node build.mjs",
@@ -65,7 +66,8 @@
     },
     "linux": {
       "category": "Office",
-      "target": ["AppImage"]
+      "maintainer": "x007xyz <x007xyz@users.noreply.github.com>",
+      "target": ["deb"]
     }
   }
 }

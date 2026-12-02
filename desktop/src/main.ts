@@ -162,13 +162,12 @@ async function handleDeepLink(rawUrl: string): Promise<void> {
 /**
  * Auto-update from the GitHub releases in `build.publish` (packed into app-update.yml),
  * or from a generic feed in AIW_UPDATE_URL. Only in a packaged build; macOS also needs
- * a signed build, and Linux an AppImage.
+ * a signed build; on Linux the .deb asks for the admin password to install.
  */
 async function checkForUpdates(): Promise<void> {
   const feed = process.env.AIW_UPDATE_URL
   if (!app.isPackaged) return
   if (!feed && !fs.existsSync(join(process.resourcesPath, 'app-update.yml'))) return
-  if (process.platform === 'linux' && !process.env.APPIMAGE) return
   try {
     const updater = await import('electron-updater')
     // Node only finds the CommonJS getter for autoUpdater on the default export.

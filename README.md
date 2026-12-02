@@ -93,9 +93,9 @@ open "release/mac-arm64/Stetpad.app"
 
 桌面应用不需要账号，文档保存在本机的用户数据目录。
 
-`npm run dist` 生成安装包：macOS 是 dmg 和 zip，Windows 是 NSIS 安装程序，Linux 是 AppImage，都放在 `desktop/release/`。
+`npm run dist` 生成安装包：macOS 是 dmg 和 zip，Windows 是 NSIS 安装程序，Linux 是 deb 安装包（Debian、Ubuntu 用 `sudo apt install ./stetpad-desktop_*.deb` 安装），都放在 `desktop/release/`。
 
-发布新版本：先改 `desktop/package.json` 的 `version`，再推送同名标签（如 `v0.2.0`）。[release 工作流](.github/workflows/release.yml)会在三个平台上打包，把安装包和更新清单（`latest*.yml`）上传到一个草稿 GitHub Release。把草稿发布出去之后，已安装的应用启动时就能检查到更新。设置 `AIW_UPDATE_URL` 可以改用自己的更新源（electron-updater 的 generic 格式）。自动更新在 macOS 上要求签过名的应用，在 Linux 上只支持 AppImage。
+发布新版本：先改 `desktop/package.json` 的 `version`，再推送同名标签（如 `v0.2.0`）。[release 工作流](.github/workflows/release.yml)会在三个平台上打包，把安装包和更新清单（`latest*.yml`）上传到一个草稿 GitHub Release。把草稿发布出去之后，已安装的应用启动时就能检查到更新。设置 `AIW_UPDATE_URL` 可以改用自己的更新源（electron-updater 的 generic 格式）。自动更新在 macOS 上要求签过名的应用，在 Linux 上安装更新时会要求输入管理员密码。
 
 开发时也可以不打包，直接在浏览器里用：
 

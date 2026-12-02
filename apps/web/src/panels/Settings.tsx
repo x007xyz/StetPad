@@ -5,9 +5,9 @@ import { Dialog, DialogContent } from '../components/ui/dialog'
 import { Select } from '../components/ui/select'
 import { t } from '../i18n'
 import { CAP_LABELS, type Capability, type Role } from './caps'
-import { StorageSection } from './Storage'
 
 const Providers = lazy(() => import('./Providers').then((m) => ({ default: m.Providers })))
+import { StorageSection } from './Storage'
 
 interface ClipperToken {
   id: string
@@ -182,10 +182,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const addAgent = (): void => {
     const label = agentDraft.name.trim()
     const command = agentDraft.command.trim()
-    if (!label || !command) {
-      setAgentError('请填写名称和命令')
-      return
-    }
+    if (!label || !command) return setAgentError('请填写名称和命令')
     const args = agentDraft.argsText.split('\n').map((s) => s.trim()).filter(Boolean)
     setAgents([...agents, { id: newAgentId(), label, command, args }])
     setAgentDraft(blankAgentDraft())
@@ -259,7 +256,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         <p className="muted small">"未验证"表示这个模型还没有通过编辑评测，可以用，但工具调用的可靠性没有保证。</p>
         <h3 className="sect">模型分工</h3>
         {rolesError && <p className="muted small">{rolesError}</p>}
-        {roles?.filter((r) => (ROLE_KEYS as readonly string[]).includes(r.key)).map((r) => {
+        {roles && roles.filter((r) => (ROLE_KEYS as readonly string[]).includes(r.key)).map((r) => {
           const key = r.key as PickedRole
           // Names of every option across purposes, so the 自动 label can show the model it resolves to.
           const labelOf = (id: string): string => roles.flatMap((x) => x.options).find((o) => o.id === id)?.label ?? id

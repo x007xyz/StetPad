@@ -5,14 +5,17 @@
   "license": "AGPL-3.0-only",
   "description": "Stetpad desktop app",
   "author": "Stetpad",
+  "homepage": "https://github.com/x007xyz/StetPad",
   "main": "dist/main.cjs",
   "scripts": {
     "build": "node build.mjs",
     "start": "npm run build && electron .",
     "smoke:dev": "npm run build && electron . --smoke",
-    "pack": "npm run build && node scripts/electron-builder.mjs --dir",
+    "pack": "npm run build && node scripts/electron-builder.mjs --dir --publish never",
     "smoke:packed": "node run-packed.cjs --smoke",
-    "pack:win": "npm run build && node scripts/electron-builder.mjs --win --x64 --dir",
+    "pack:win": "npm run build && node scripts/electron-builder.mjs --win --x64 --dir --publish never",
+    "dist": "npm run build && node scripts/electron-builder.mjs --publish never",
+    "release": "npm run build && node scripts/electron-builder.mjs --publish always",
     "fetch:drawio": "node scripts/fetch-drawio.mjs"
   },
   "dependencies": {
@@ -45,12 +48,26 @@
         "schemes": ["stetpad"]
       }
     ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "x007xyz",
+        "repo": "StetPad",
+        "releaseType": "draft"
+      }
+    ],
     "mac": {
       "identity": null,
-      "target": "dir"
+      "category": "public.app-category.productivity",
+      "target": ["dmg", "zip"]
     },
     "win": {
       "target": "nsis"
+    },
+    "linux": {
+      "category": "Office",
+      "maintainer": "x007xyz <x007xyz@users.noreply.github.com>",
+      "target": ["deb"]
     }
   }
 }

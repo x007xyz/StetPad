@@ -7,6 +7,8 @@ const dirs = fs.existsSync(release) ? fs.readdirSync(release) : []
 let exe
 if (process.platform === 'win32') {
   if (dirs.includes('win-unpacked')) exe = path.join(release, 'win-unpacked', 'Stetpad.exe')
+} else if (process.platform === 'linux') {
+  if (dirs.includes('linux-unpacked')) exe = path.join(release, 'linux-unpacked', 'stetpad-desktop')
 } else {
   const dir = dirs.find((d) => d.startsWith('mac'))
   if (dir) exe = path.join(release, dir, 'Stetpad.app', 'Contents', 'MacOS', 'Stetpad')

@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startServer, type RunningServer } from '../src'
+import { Store, sqliteSql } from '../src/db'
 import { catalogEntry } from '../src/provider-catalog'
 import { stubAgentDiscovery } from './stub-agent-discovery'
 
@@ -25,6 +26,51 @@ const withoutKey = (over: Record<string, unknown> = {}) => {
   const { apiKey: _omit, ...rest } = provider(over)
   return rest
 }
+
+describe('key storage', () => {
+  it.each([
+    ['no secrets hook', undefined, false],
+    ['a keychain', { encrypt: (s: string) => s, decrypt: (s: string) => s, secure: () => true }, true],
+    ['no usable keychain', { encrypt: (s: string) => s, decrypt: (s: string) => s, secure: () => false }, false],
+  ])('reports whether saved keys are encrypted with %s', async (_name, secrets, encrypted) => {
+    const dir = mkdtempSync(join(tmpdir(), 'aiw-keys-'))
+    const server = await startServer({ dataDir: dir, port: 0, secrets })
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.port}/api/models`, { headers: { authorization: `Bearer ${server.token}` } })
+      expect(((await res.json()) as { keysEncrypted: boolean }).keysEncrypted).toBe(encrypted)
+    } finally {
+      await server.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('seals keys saved without a keychain again once one is available', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aiw-keys-'))
+    const sql = await sqliteSql(dir)
+    const store = new Store(sql)
+    await store.init()
+    const user = await store.ensureLocalUser()
+    await store.setSetting(user.id, 'key:DEEPSEEK_API_KEY', 'weak:sk-old')
+    const secrets = {
+      encrypt: (s: string) => 'strong:' + s,
+      decrypt: (s: string) => s.replace(/^(weak|strong):/, ''),
+      secure: () => true,
+      sealedSecurely: (s: string) => s.startsWith('strong:'),
+    }
+    const server = await startServer({ dataDir: dir, port: 0, sql, secrets })
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.port}/api/models`, { headers: { authorization: `Bearer ${server.token}` } })
+      expect(((await res.json()) as { keysEncrypted: boolean }).keysEncrypted).toBe(true)
+      expect(await store.getSetting(user.id, 'key:DEEPSEEK_API_KEY')).toBe('strong:sk-old')
+      // The weak copy is gone from the database file and the write-ahead log.
+      const onDisk = ['', '-wal'].map((s) => join(dir, 'stetpad.sqlite' + s)).filter(existsSync).map((f) => readFileSync(f).toString('latin1')).join('')
+      expect(onDisk).not.toContain('weak:sk-old')
+    } finally {
+      await server.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('custom model providers', () => {
   let server: RunningServer

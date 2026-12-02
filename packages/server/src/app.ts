@@ -14,6 +14,7 @@ import { WebSocketServer } from 'ws'
 import * as Y from 'yjs'
 import { AgentRuntime, cleanContext, contextNote, PRESETS } from './agent'
 import { AssetFiles, newAssetId, parseRange, TooLargeError, type AssetKind } from './assets'
+import { backupDatabase, backupDue } from './backup'
 import { collectAssets, referencedAssetIds } from './gc'
 import { Collab, docPlainText, type VersionContent } from './collab'
 import { applyBlocks, blocksToDocx, blocksToHtml, blocksToMarkdown, docFromBlocks, fileToBlocks, pdfPageCount, renderPdfPage, type Block, type SkippedPageReason } from './content'
@@ -66,7 +67,14 @@ export interface ServerConfig {
   /** The token the desktop app and its browser clipper pairing use. Generated (and returned by startServer) when absent. */
   token?: string
   /** Encrypts saved secrets at rest. The desktop app passes the OS keychain. */
-  secrets?: { encrypt: (plain: string) => string; decrypt: (stored: string) => string }
+  secrets?: {
+    encrypt: (plain: string) => string
+    decrypt: (stored: string) => string
+    /** False when `encrypt` cannot protect keys (no usable OS keychain) and stores them as written. */
+    secure?: () => boolean
+    /** False for a value stored without a usable keychain, so it is sealed again once one is available. */
+    sealedSecurely?: (stored: string) => boolean
+  }
   /** An already opened database (tests). Default: a SQLite file in `dataDir`. */
   sql?: Sql
   /** How to start the MCP bridge for external agents: command and leading arguments. */
@@ -87,6 +95,11 @@ export interface ServerConfig {
   assetGc?: boolean
   /** How long an unreferenced upload is kept before collection. Default 7 days. */
   assetGraceDays?: number
+  /**
+   * Copies of the database, taken when the newest one is older than `everyHours` (checked 10 minutes after
+   * start, then hourly, and on close). Default: `backups` in `dataDir`, every 24 hours, the newest 7 kept. False turns them off.
+   */
+  backup?: false | { dir?: string; everyHours?: number; keep?: number }
   /** Transport for link previews (tests). Default: the global fetch. */
   unfurlFetch?: typeof fetch
   /** Address lookup for link previews (tests). Default: the system resolver. */
@@ -120,9 +133,42 @@ export interface RunningServer {
   gcAssets: (opts?: { graceMs?: number }) => Promise<{ scanned: number; removed: string[] }>
   /** Purges every document trashed longer than AIW_TRASH_DAYS ago, now (tests). Returns the purged ids. */
   purgeTrash: (opts?: { now?: number }) => Promise<string[]>
+  /** Applies the version and AI event retention now (tests). */
+  applyRetention: (opts?: { now?: number }) => Promise<{ versions: number; events: number }>
+  /** Backs up the database now, whether or not one is due. Null when backups are off or the database cannot be copied. */
+  backupNow: () => Promise<string | null>
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Content Security Policy of the web app page. The page holds the token for the whole local API, so only
+ * this server's scripts may run. Images, media and embeds (link cards, pasted images, video players,
+ * a remote draw.io) may come from the web.
+ */
+export function appCsp(port: number, drawioUrl?: string): string {
+  let drawioOrigin = ''
+  try {
+    if (drawioUrl) drawioOrigin = new URL(drawioUrl).origin
+  } catch {
+    // An unparsable drawioUrl cannot be framed anyway.
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https: http:",
+    "media-src 'self' data: blob: https: http:",
+    "font-src 'self' data:",
+    `connect-src 'self' data: blob: ws://127.0.0.1:${port} ws://localhost:${port}`,
+    `frame-src 'self' https:${drawioOrigin && !drawioOrigin.startsWith('https:') ? ' ' + drawioOrigin : ''}`,
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ')
+}
 /** Days a trashed document is kept before it is purged. AIW_TRASH_DAYS, default 30. */
 const trashDaysFromEnv = (raw: string | undefined): number => {
   const n = raw && raw.trim() !== '' ? Number(raw) : NaN
@@ -311,26 +357,28 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return user && doc && doc.user_id === user.id ? { user, readOnly: false } : null
   })
 
+  /** A saved key, sealed again when it was stored before a keychain became available. */
+  const readKey = async (userId: string, keyName: string): Promise<string | null> => {
+    const stored = await store.getSetting(userId, `key:${keyName}`)
+    if (!stored) return null
+    let plain: string
+    try {
+      plain = unseal(stored)
+    } catch {
+      // An unreadable saved key is treated as absent.
+      return null
+    }
+    const s = config.secrets
+    if (s?.secure?.() && s.sealedSecurely && !s.sealedSecurely(stored)) await store.replaceSettingSecurely(userId, `key:${keyName}`, seal(plain))
+    return plain
+  }
+
   const keysFor = async (userId: string): Promise<ModelScope> => {
     const saved = new Map<string, string>()
-    for (const { keyName } of providerKeyNames()) {
-      const stored = await store.getSetting(userId, `key:${keyName}`)
-      if (!stored) continue
-      try {
-        saved.set(keyName, unseal(stored))
-      } catch {
-        // An unreadable saved key is treated as absent.
-      }
-    }
     const custom = parseStoredProviders(await store.getSetting(userId, 'custom-providers'))
-    for (const p of custom) {
-      const stored = await store.getSetting(userId, `key:${customKeyName(p.id)}`)
-      if (!stored) continue
-      try {
-        saved.set(customKeyName(p.id), unseal(stored))
-      } catch {
-        // An unreadable saved key is treated as absent.
-      }
+    for (const keyName of [...providerKeyNames().map((p) => p.keyName), ...custom.map((p) => customKeyName(p.id))]) {
+      const plain = await readKey(userId, keyName)
+      if (plain) saved.set(keyName, plain)
     }
     const disabledProviders = new Set(parseStored(await store.getSetting(userId, 'disabled-providers'), [] as string[], (v) => parseIdList(v, '')))
     const disabledModels = new Set(parseStored(await store.getSetting(userId, 'disabled-models'), [] as string[], (v) => parseIdList(v, '')))
@@ -526,6 +574,16 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return ids
   }
 
+  /** Thins out old system versions of every document and merges the streamed text of AI runs older than a day. */
+  const applyRetention = async (opts: { now?: number } = {}): Promise<{ versions: number; events: number }> => {
+    const now = opts.now ?? Date.now()
+    let versions = 0
+    for (const id of await store.documentsWithVersions()) versions += await store.pruneVersions(id, now)
+    const events = await store.compactRunEvents(now - 24 * 3600_000)
+    console.log(`[retention] removed ${versions} versions, merged ${events} AI events`)
+    return { versions, events }
+  }
+
   /** Bytes of an uploaded file named by its `/files/<id>` path, for server-side use (export, AI). */
   const readAsset = async (src: string): Promise<{ mime: string; data: Uint8Array } | null> => {
     const m = /^\/files\/([\w-]+)$/.exec(src)
@@ -702,6 +760,19 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (running) agent.cancel(running)
     collab.hocuspocus.closeConnections(d.doc.id)
     return c.json({ ok: true })
+  })
+
+  // --- storage
+  api.get('/storage', async (c) => c.json(await store.storageInfo()))
+  let compacting: Promise<void> | null = null
+  api.post('/storage/compact', async (c) => {
+    if (!compacting) {
+      // Documents still in memory are written first, so the rewrite includes them.
+      collab.hocuspocus.flushPendingStores()
+      compacting = new Promise<void>((r) => setTimeout(r, 50)).then(() => store.compact()).finally(() => { compacting = null })
+    }
+    await compacting
+    return c.json(await store.storageInfo())
   })
 
   // --- trash
@@ -1370,6 +1441,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       presets: Object.entries(PRESETS).map(([id, p]) => ({ id, label: p.label })),
       externalAgents: external.available(userAgents),
       externalAgentsAll: external.all(userAgents),
+      // Saved keys are encrypted at rest only with a working OS keychain.
+      keysEncrypted: !!config.secrets && (config.secrets.secure?.() ?? true),
     })
   })
   // The model roles: what each job can use, the saved choice ('' = automatic) and what it resolves to now.
@@ -2055,6 +2128,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     app.get('*', (c) => {
       const p = c.req.path
       if (p.startsWith('/api/') || p === '/drawio' || p.startsWith('/drawio/')) return c.json({ error: 'not found' }, 404)
+      c.header('content-security-policy', appCsp(port, config.drawioUrl))
       return c.html(index())
     })
   }
@@ -2093,6 +2167,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const sweep = (): void => {
       purgeTrash()
         .catch((err) => console.error('[trash] auto-purge failed', err))
+        .then(() => applyRetention())
+        .catch((err) => console.error('[retention] failed', err))
         .then(() => gcAssets())
         .catch((err) => console.error('[assets-gc] failed', err))
     }
@@ -2102,14 +2178,46 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     gcTimers.daily.unref()
   }
 
+  const backup = config.backup === false ? null : {
+    dir: config.backup?.dir ?? join(config.dataDir, 'backups'),
+    everyMs: (config.backup?.everyHours ?? 24) * 3600_000,
+    keep: config.backup?.keep ?? 7,
+  }
+  let backingUp: Promise<string | null> | null = null
+  const backupNow = (): Promise<string | null> => {
+    if (!backup) return Promise.resolve(null)
+    backingUp ??= backupDatabase(sql, backup)
+      .then((file) => {
+        if (file) console.log(`[backup] wrote ${file}`)
+        return file
+      })
+      .finally(() => { backingUp = null })
+    return backingUp
+  }
+  const backupTimers: { first?: ReturnType<typeof setTimeout>; hourly?: ReturnType<typeof setInterval> } = {}
+  if (backup) {
+    const check = (): void => {
+      if (backupDue(backup.dir, backup.everyMs)) void backupNow().catch((err) => console.error('[backup] failed', err))
+    }
+    backupTimers.first = setTimeout(check, 10 * 60_000)
+    backupTimers.first.unref()
+    backupTimers.hourly = setInterval(check, 3600_000)
+    backupTimers.hourly.unref()
+  }
+
   return {
     port,
     token: localToken,
     gcAssets,
     purgeTrash,
+    applyRetention,
+    backupNow,
     close: async () => {
       if (gcTimers.first) clearTimeout(gcTimers.first)
       if (gcTimers.daily) clearInterval(gcTimers.daily)
+      if (backupTimers.first) clearTimeout(backupTimers.first)
+      if (backupTimers.hourly) clearInterval(backupTimers.hourly)
+      await backingUp?.catch(() => {})
       await uploads.close()
       external.stopAll()
       collab.hocuspocus.flushPendingStores()
@@ -2120,6 +2228,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       const closed = new Promise<void>((r) => http.close(() => r()))
       http.closeAllConnections?.()
       await closed
+      // Sessions shorter than the first check still leave a copy behind.
+      if (backup && backupDue(backup.dir, backup.everyMs)) await backupNow().catch((err) => console.error('[backup] failed', err))
       await store.close()
     },
   }

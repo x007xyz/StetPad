@@ -89,6 +89,8 @@ export function download(name: string, content: string | Blob, mime: string): vo
 export interface Folder { id: string; name: string; created_at: number }
 export interface DocMeta { id: string; title: string; created_at: number; updated_at: number; folder_id?: string | null }
 export interface ModelInfo { id: string; provider: string; label: string; verified: boolean; enabled: boolean }
+export const PLAIN_KEYS_WARNING = '这台电脑没有可用的系统钥匙串，保存的密钥会以明文写在本机数据库里。'
+
 export interface ModelsResponse {
   models: ModelInfo[]
   default: string | null
@@ -99,6 +101,8 @@ export interface ModelsResponse {
   externalAgents: { id: string; label: string }[]
   /** Desktop app only: every known agent, and whether it is installed on this machine. */
   externalAgentsAll?: { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean }[]
+  /** False when saved keys are stored in plain text: no usable OS keychain, or the browser dev mode. */
+  keysEncrypted?: boolean
 }
 export interface RunMeta { id: string; instruction: string; model: string; status: string; summary: string | null; created_at: number }
 export interface VersionMeta { id: string; label: string | null; trigger: string; author: string; word_count: number; created_at: number }

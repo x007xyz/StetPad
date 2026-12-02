@@ -313,7 +313,7 @@ async function generateOpenRouter(model: string, prompt: string, size: ImageSize
   const key = builtinKey('openrouter', scope)
   if (!key) throw new Error('没有可用的 OpenRouter 密钥')
   const info = (await openrouterModels(fetchFn)).find((m) => m.id === model)
-  const outputs = info && info.outputs.length ? info.outputs : ['image', 'text']
+  const outputs = info?.outputs.length ? info.outputs : ['image', 'text']
   const hint = size ? ` (aspect ratio ${ASPECT[size]})` : ''
   return openrouterImage(model, prompt + hint, key, outputs, signal, fetchFn)
 }

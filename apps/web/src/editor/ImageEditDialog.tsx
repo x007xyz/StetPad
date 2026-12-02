@@ -66,7 +66,7 @@ function paint(ctx: CanvasRenderingContext2D, img: CanvasImageSource, w: number,
 }
 
 /** The crop after one quarter turn clockwise of a picture `w` by `h` (the size before the turn). */
-function turnRect(r: Rect, w: number, h: number): Rect {
+function turnRect(r: Rect, _w: number, h: number): Rect {
   return { x: h - (r.y + r.h), y: r.x, w: r.h, h: r.w }
 }
 

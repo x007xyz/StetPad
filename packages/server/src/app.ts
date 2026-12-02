@@ -762,6 +762,19 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return c.json({ ok: true })
   })
 
+  // --- storage
+  api.get('/storage', async (c) => c.json(await store.storageInfo()))
+  let compacting: Promise<void> | null = null
+  api.post('/storage/compact', async (c) => {
+    if (!compacting) {
+      // Documents still in memory are written first, so the rewrite includes them.
+      collab.hocuspocus.flushPendingStores()
+      compacting = new Promise<void>((r) => setTimeout(r, 50)).then(() => store.compact()).finally(() => { compacting = null })
+    }
+    await compacting
+    return c.json(await store.storageInfo())
+  })
+
   // --- trash
   api.get('/trash', async (c) => c.json(await store.listTrash(c.get('user').id)))
   /** A trashed document the caller created. Anything else is not found. */

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 export interface User { id: string; email: string }
@@ -42,6 +42,8 @@ export interface Sql {
   backup?(file: string): Promise<void>
   /** Column types for the SQLite engine. */
   types: { blob: string; serial: string; int: string }
+  /** The database file, when it is one. */
+  file?: string
 }
 
 export async function sqliteSql(dataDir: string): Promise<Sql> {
@@ -62,6 +64,7 @@ export async function sqliteSql(dataDir: string): Promise<Sql> {
   const bind = (p: unknown[] = []): unknown[] => p.map((v) => (v instanceof Uint8Array && !Buffer.isBuffer(v) ? Buffer.from(v) : v))
   return {
     types: { blob: 'blob', serial: 'integer primary key autoincrement', int: 'integer' },
+    file: newDb,
     exec: async (sql) => void db.exec(sql),
     run: async (sql, params) => void db.prepare(sql).run(...bind(params)),
     all: async <T>(sql: string, params?: unknown[]) => db.prepare(sql).all(...bind(params)) as T[],
@@ -252,6 +255,19 @@ export class Store {
   /** Ids of documents trashed before `cutoff` (ms): the auto-purge candidates. */
   async trashedBefore(cutoff: number): Promise<string[]> {
     return (await this.sql.all<{ id: string }>('select id from documents where deleted_at is not null and deleted_at < ?', [cutoff])).map((r) => r.id)
+  }
+
+  /** Size of the database file and how much of it is free pages that compacting would give back. */
+  async storageInfo(): Promise<{ bytes: number; freeBytes: number }> {
+    const one = async (pragma: string): Promise<number> => Number(Object.values((await this.one<Record<string, number>>(`pragma ${pragma}`)) ?? {})[0] ?? 0)
+    const pageSize = await one('page_size')
+    const wal = this.sql.file && existsSync(this.sql.file + '-wal') ? statSync(this.sql.file + '-wal').size : 0
+    return { bytes: (await one('page_count')) * pageSize + wal, freeBytes: (await one('freelist_count')) * pageSize }
+  }
+  /** Rewrites the database without its free pages, so the file shrinks after deletions. */
+  async compact(): Promise<void> {
+    await this.sql.exec('vacuum')
+    await this.sql.exec('pragma wal_checkpoint(truncate)')
   }
 
   // --- search and plain text

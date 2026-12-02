@@ -251,11 +251,11 @@ async function pdfToBlocks(data: Uint8Array, ocr?: Ocr, onOmittedPages?: (count:
         cur.size = Math.max(cur.size, size)
         cur.right = Math.max(cur.right, right)
       } else {
-        if (cur && cur.text.trim()) lines.push(cur)
+        if (cur?.text.trim()) lines.push(cur)
         cur = { y, x, right, size, text: item.str, page: p }
       }
     }
-    if (cur && cur.text.trim()) lines.push(cur)
+    if (cur?.text.trim()) lines.push(cur)
     if (lines.length === start) {
       emptyPages.push(p)
       entries.push({ page: p })
@@ -435,18 +435,18 @@ async function parseMdFootnotes(body: string, defs: Map<string, string>): Promis
   const parse = (html: string) => parsedHtmlToBlocks(html, { markdown: true })
   if (!body.includes('\\')) return applyMdFootnotes(parse(await markdown.parse(body, { gfm: true, renderer })), defs)
   // Keep escaped brackets distinct until after the footnote pass, even after HTML parsing.
-  const escape = `\ue002${randomUUID()}`
+  const escMark = `\ue002${randomUUID()}`
   const html = await markdown.parse(body, {
     gfm: true,
     renderer,
     walkTokens(token) {
       if (token.type === 'escape' && (token.text === '[' || token.text === ']')) {
-        token.text = escape + (token.text === '[' ? 'L' : 'R')
+        token.text = escMark + (token.text === '[' ? 'L' : 'R')
       }
     },
   })
-  const list = applyMdFootnotes(parse(html), defs, escape)
-  const restore = (value: string): string => value.replaceAll(escape + 'L', '[').replaceAll(escape + 'R', ']')
+  const list = applyMdFootnotes(parse(html), defs, escMark)
+  const restore = (value: string): string => value.replaceAll(escMark + 'L', '[').replaceAll(escMark + 'R', ']')
   for (const b of list) {
     for (const d of b.delta) d.insert = restore(d.insert)
     for (const [k, v] of Object.entries(b.attrs)) if (typeof v === 'string') b.attrs[k] = restore(v)
@@ -472,7 +472,7 @@ export function splitMdFootnotes(src: string): { body: string; defs: Map<string,
  * Turn each unescaped `[^label]` marker outside code into a footnote mark over the word before it.
  * A marker with no definition, or with nothing before it, is dropped.
  */
-function applyMdFootnotes(list: Block[], defs: Map<string, string>, escape?: string): Block[] {
+function applyMdFootnotes(list: Block[], defs: Map<string, string>, escMark?: string): Block[] {
   for (const b of list) {
     if (b.type === 'codeBlock' || !b.delta.some((d) => d.insert.includes('[^'))) continue
     // One entry per UTF-16 code unit, so regex match offsets index `chars` directly.
@@ -483,7 +483,7 @@ function applyMdFootnotes(list: Block[], defs: Map<string, string>, escape?: str
     let m: RegExpExecArray | null
     while ((m = re.exec(s))) {
       const at = m.index
-      if ((escape && m[1]!.includes(escape)) || chars.slice(at, re.lastIndex).some((c) => c.attributes?.code || c.attributes?.math)) {
+      if ((escMark && m[1]!.includes(escMark)) || chars.slice(at, re.lastIndex).some((c) => c.attributes?.code || c.attributes?.math)) {
         re.lastIndex = at + 1
         continue
       }

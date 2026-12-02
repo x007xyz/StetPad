@@ -191,6 +191,7 @@ function DiffTable({ rows, other, side }: { rows: string[][]; other: string[][] 
               {row.map((cell, j) => {
                 const changed = other !== null && cell !== other[i]?.[j]
                 const kind = changed ? (side === 'left' ? 'removed' : 'added') : undefined
+                // biome-ignore lint/correctness/useJsxKeyInIterable: a child of the keyed cell below, not a list item.
                 const value = kind === 'removed' ? <del>{cell}</del> : kind === 'added' ? <ins>{cell}</ins> : cell
                 return i === 0
                   ? <th key={j} scope="col" className={kind}>{value}</th>

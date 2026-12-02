@@ -186,7 +186,10 @@ export function Providers({ onClose, onChanged }: { onClose: () => void; onChang
 
   const setAsDefault = (r: ProviderRow, modelId?: string): void => {
     const pick = modelId ?? (r.models.some((m) => m.id === defaultModel && m.enabled) ? defaultModel : r.models.find((m) => m.enabled)?.id)
-    if (!pick) return setError('这个提供方没有启用的模型，先到“模型”里打开一个')
+    if (!pick) {
+      setError('这个提供方没有启用的模型，先到“模型”里打开一个')
+      return
+    }
     setError('')
     setDefaultModel(pick)
     setDirty(true)
@@ -254,7 +257,10 @@ export function Providers({ onClose, onChanged }: { onClose: () => void; onChang
     let nextRows: ProviderRow[]
     if (draft.kind === 'builtin') {
       id = draft.provider
-      if (!rows.some((r) => r.id === id)) return setError('找不到这个内置提供方')
+      if (!rows.some((r) => r.id === id)) {
+        setError('找不到这个内置提供方')
+        return
+      }
       const picked = new Set(draft.models.map((m) => m.id))
       nextRows = rows.map((r) => {
         if (r.id !== id) return r

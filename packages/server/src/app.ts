@@ -38,7 +38,6 @@ import {
   parseStoredProviders,
   providerKeyNames,
   resolveModel,
-  type Capability,
   type CustomProviderInput,
   type ModelInfo,
   type ModelScope,

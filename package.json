@@ -7,9 +7,11 @@
   "scripts": {
     "test:e2e": "playwright test",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "lint": "biome lint"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.2.4",
     "@playwright/test": "^1.65.1",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"

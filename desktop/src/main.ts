@@ -186,8 +186,12 @@ async function checkForUpdates(): Promise<void> {
           message: zh ? `新版本 ${info.version} 可用` : `Version ${info.version} is available`,
           detail: zh ? '下载新的 .deb 安装包后用 apt 安装。' : 'Download the new .deb package and install it with apt.',
           buttons: zh ? ['打开下载页', '稍后'] : ['Open download page', 'Later'],
+          cancelId: 1,
         })
-        if (r.response === 0) void shell.openExternal(feed ?? 'https://github.com/x007xyz/StetPad/releases/latest')
+        if (r.response !== 0) return
+        const deb = info.files.find((f) => f.url.endsWith('.deb'))?.url ?? info.path
+        const url = feed ? new URL(deb, feed.endsWith('/') ? feed : `${feed}/`).href : `https://github.com/x007xyz/StetPad/releases/tag/v${info.version}`
+        if (url.startsWith('https://')) void shell.openExternal(url)
       })
     }
     autoUpdater.on('update-downloaded', async (info) => {
@@ -196,6 +200,7 @@ async function checkForUpdates(): Promise<void> {
         message: zh ? `新版本 ${info.version} 已下载` : `Version ${info.version} has been downloaded`,
         detail: zh ? '重启后生效。' : 'Restart to install the update.',
         buttons: zh ? ['现在重启', '稍后'] : ['Restart now', 'Later'],
+        cancelId: 1,
       })
       if (r.response === 0) autoUpdater.quitAndInstall()
     })

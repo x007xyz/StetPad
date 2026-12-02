@@ -171,6 +171,7 @@ const EXACT: Record<string, string> = {
   '文字': 'Text', '识图': 'Vision', '生图': 'Image generation', '改图': 'Image editing', '转写': 'Transcription',
   '"未验证"表示这个模型还没有通过编辑评测，可以用，但工具调用的可靠性没有保证。': '"Unverified" means the model has not passed the editing eval. You can use it, but tool-call reliability is not guaranteed.',
   '写作偏好': 'Writing preferences', '例如：不用被动句；术语统一用“修订”而不是“更改”': 'e.g. avoid passive voice; always say "suggestion", not "edit"',
+  '这台电脑没有可用的系统钥匙串，保存的密钥会以明文写在本机数据库里。': 'No OS keychain is available on this computer, so saved keys are stored in plain text in the local database.',
   '模型密钥': 'Model keys', '密钥只保存在服务端，保存后不会再显示。留空表示不修改。没有填写时，会使用环境变量或本机 DSH 配置里的密钥。': 'Keys are stored on the server only and are not shown again. Leave blank to keep as is. If empty, environment variables or the local DSH config are used.',
   '自定义模型': 'Custom models', '可以添加任何兼容 OpenAI 接口的服务，例如 opencode-go、Ollama 或自建服务。端点通常以 /v1 结尾。模型 ID 每行一个，也可以写成“模型ID=显示名”。保存后生效。': 'You can add any service with an OpenAI-compatible API, such as opencode-go, Ollama or a self-hosted server. Endpoints usually end with /v1. One model ID per line; you can also write "model-id=Display name". Takes effect after saving.',
   '还没有自定义模型。': 'No custom models yet.', '编辑': 'Edit', '添加提供商': 'Add provider', '确定': 'OK', '名称': 'Name', '密钥': 'Key', '（已保存）': '(saved)',
@@ -182,6 +183,7 @@ const EXACT: Record<string, string> = {
   '命令': 'Command', '来源': 'Source', '状态': 'Status', '内置': 'Built-in', '自定义': 'Custom', '已安装': 'Installed', '未安装': 'Not installed', '保存后检测': 'Checked after saving',
   '参数（每行一个）': 'Arguments (one per line)', '例如：my-agent 或 /usr/local/bin/my-agent': 'e.g. my-agent or /usr/local/bin/my-agent', '例如：My Agent': 'e.g. My Agent',
   '请填写名称和命令': 'Please enter a name and command', '添加 Agent': 'Add agent',
+  '数据': 'Data', '压缩数据库': 'Compact database', '正在压缩…': 'Compacting…', '压缩失败，请重试。': 'Compaction failed. Please try again.',
   'AI 用量': 'AI usage', '最近 30 天没有用量。': 'No usage in the last 30 days.',
   '日期': 'Date', '模型': 'Model', '次数': 'Runs', '输入': 'Input', '输出': 'Output', '已保存': 'Saved', '保存': 'Save',
   '两边内容相同。': 'Both sides are identical.', '仅格式变化': 'Formatting only', '未命名文档': 'Untitled document', '我': 'Me',
@@ -385,7 +387,7 @@ Object.assign(EXACT, {
   '高级设置': 'Advanced settings',
   '验证中…': 'Verifying…',
   '验证密钥并获取模型': 'Verify key and fetch models',
-  '能力决定模型出现在哪些用途里，例如\"识图\"模型可用于图片描述。默认勾选文字和识图，不支持的请取消。': 'Capabilities determine where a model is available. For example, vision models can describe images. Text and Vision are selected by default; turn off any capabilities the model doesn’t support.',
+  '能力决定模型出现在哪些用途里，例如"识图"模型可用于图片描述。默认勾选文字和识图，不支持的请取消。': 'Capabilities determine where a model is available. For example, vision models can describe images. Text and Vision are selected by default; turn off any capabilities the model doesn’t support.',
   '筛选模型…': 'Filter models…',
   '还没有模型。验证密钥或手动添加一个。': 'No models yet. Verify the key or add one manually.',
   '先选择模型': 'Select a model first',
@@ -604,6 +606,7 @@ Object.assign(EXACT, {
 })
 
 const PATTERNS: [RegExp, (...m: string[]) => string][] = [
+  [/^数据库 ([\d.]+) MB，其中 ([\d.]+) MB 是删除内容后留下的空闲空间。压缩会把它还给磁盘，文档多时可能需要几秒。$/, (_, a, b) => `The database is ${a} MB, of which ${b} MB is free space left by deletions. Compacting gives it back to the disk and may take a few seconds with many documents.`],
   [/^导出 (.+)$/, (_, label) => `Export ${tr(label)}`],
   [/^(Markdown|HTML|Word)（按修改稿）$/, (_, format) => `${format} (revised)`],
   [/^PDF（打印）（按修改稿）$/, () => 'PDF (print, revised)'],

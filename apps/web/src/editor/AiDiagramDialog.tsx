@@ -195,6 +195,7 @@ export function AiDiagramDialog({ docId, open, initial, context, onClose, onInse
                   <p className="text-sm text-muted-foreground">{result.note}</p>
                 )
               ) : result.svg ? (
+                // biome-ignore lint/security/noDangerouslySetInnerHtml: SVG from KaTeX or Mermaid in strict security mode.
                 <div className="diagram-preview" translate="no" dangerouslySetInnerHTML={{ __html: result.svg }} />
               ) : (
                 <p className="text-sm text-destructive">{`渲染失败：${result.renderError}`}</p>

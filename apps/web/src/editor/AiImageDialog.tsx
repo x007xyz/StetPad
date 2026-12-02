@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, post } from '../api'
+import { api } from '../api'
 import { Button } from '../components/ui/button'
 import { Dialog, DialogContent } from '../components/ui/dialog'
 import { Select } from '../components/ui/select'

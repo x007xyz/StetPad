@@ -1,6 +1,6 @@
 import { getLang, t } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, PLAIN_KEYS_WARNING } from '../api'
 import { Button } from '../components/ui/button'
 import { Dialog, DialogContent } from '../components/ui/dialog'
 import { Switch } from '../components/ui/switch'
@@ -143,15 +143,17 @@ export function Providers({ onClose, onChanged }: { onClose: () => void; onChang
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [dirty, setDirty] = useState(false)
+  const [keysEncrypted, setKeysEncrypted] = useState(true)
 
   /** Reloads from the server. `keep` is the provider to select afterwards, when it still exists. */
   const load = async (keep?: string): Promise<void> => {
-    const m = await api<{ providerList?: ServerProvider[]; default: string | null }>('/models')
+    const m = await api<{ providerList?: ServerProvider[]; default: string | null; keysEncrypted?: boolean }>('/models')
     // An older server build has no provider list; say so instead of showing an empty page.
     if (!m.providerList) return setError('服务端版本过旧，请重新构建并重启桌面应用')
     const next = m.providerList.map(toRow)
     setRows(next)
     setDefaultModel(m.default ?? '')
+    setKeysEncrypted(m.keysEncrypted !== false)
     setSelected(keep && next.some((r) => r.id === keep) ? keep : (next.find((r) => r.enabled)?.id ?? next[0]?.id ?? ''))
     setDirty(false)
     setUsage((await api<{ days: UsageDay[] }>('/usage')).days)
@@ -184,7 +186,10 @@ export function Providers({ onClose, onChanged }: { onClose: () => void; onChang
 
   const setAsDefault = (r: ProviderRow, modelId?: string): void => {
     const pick = modelId ?? (r.models.some((m) => m.id === defaultModel && m.enabled) ? defaultModel : r.models.find((m) => m.enabled)?.id)
-    if (!pick) return setError('这个提供方没有启用的模型，先到“模型”里打开一个')
+    if (!pick) {
+      setError('这个提供方没有启用的模型，先到“模型”里打开一个')
+      return
+    }
     setError('')
     setDefaultModel(pick)
     setDirty(true)
@@ -252,7 +257,10 @@ export function Providers({ onClose, onChanged }: { onClose: () => void; onChang
     let nextRows: ProviderRow[]
     if (draft.kind === 'builtin') {
       id = draft.provider
-      if (!rows.some((r) => r.id === id)) return setError('找不到这个内置提供方')
+      if (!rows.some((r) => r.id === id)) {
+        setError('找不到这个内置提供方')
+        return
+      }
       const picked = new Set(draft.models.map((m) => m.id))
       nextRows = rows.map((r) => {
         if (r.id !== id) return r
@@ -490,6 +498,7 @@ export function Providers({ onClose, onChanged }: { onClose: () => void; onChang
 
                   <TabsContent value="key">
                     <p className="muted small">{`密钥只保存在服务端，保存后不会再显示。留空表示不修改。当前：${current.keySource ? SOURCE_LABEL[current.keySource] : '未设置'}。${current.builtin ? '没有保存时，会使用环境变量或本机 DSH 配置里的密钥。' : ''}`}</p>
+                    {!keysEncrypted && <p className="small warn">{PLAIN_KEYS_WARNING}</p>}
                     <label>
                       API 密钥
                       <input type="password" autoComplete="off" placeholder={current.keyName ?? (current.keySource ? '留空表示不修改' : '本机服务可以留空')} value={current.apiKey} onChange={(e) => edit({ apiKey: e.target.value })} />

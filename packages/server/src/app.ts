@@ -126,6 +126,8 @@ export interface RunningServer {
   gcAssets: (opts?: { graceMs?: number }) => Promise<{ scanned: number; removed: string[] }>
   /** Purges every document trashed longer than AIW_TRASH_DAYS ago, now (tests). Returns the purged ids. */
   purgeTrash: (opts?: { now?: number }) => Promise<string[]>
+  /** Applies the version and AI event retention now (tests). */
+  applyRetention: (opts?: { now?: number }) => Promise<{ versions: number; events: number }>
   /** Backs up the database now, whether or not one is due. Null when backups are off or the database cannot be copied. */
   backupNow: () => Promise<string | null>
 }
@@ -561,6 +563,16 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const ids = await store.trashedBefore((opts.now ?? Date.now()) - trashDays * 86400_000)
     for (const id of ids) await purgeDoc(id).catch((err) => console.error('[trash] purge failed', id, err))
     return ids
+  }
+
+  /** Thins out old system versions of every document and merges the streamed text of AI runs older than a day. */
+  const applyRetention = async (opts: { now?: number } = {}): Promise<{ versions: number; events: number }> => {
+    const now = opts.now ?? Date.now()
+    let versions = 0
+    for (const id of await store.documentsWithVersions()) versions += await store.pruneVersions(id, now)
+    const events = await store.compactRunEvents(now - 24 * 3600_000)
+    console.log(`[retention] removed ${versions} versions, merged ${events} AI events`)
+    return { versions, events }
   }
 
   /** Bytes of an uploaded file named by its `/files/<id>` path, for server-side use (export, AI). */
@@ -2131,6 +2143,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const sweep = (): void => {
       purgeTrash()
         .catch((err) => console.error('[trash] auto-purge failed', err))
+        .then(() => applyRetention())
+        .catch((err) => console.error('[retention] failed', err))
         .then(() => gcAssets())
         .catch((err) => console.error('[assets-gc] failed', err))
     }
@@ -2172,6 +2186,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     token: localToken,
     gcAssets,
     purgeTrash,
+    applyRetention,
     backupNow,
     close: async () => {
       if (gcTimers.first) clearTimeout(gcTimers.first)

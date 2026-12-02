@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: [macos-15, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -94,5 +94,11 @@ jobs:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
       - name: Smoke test the packaged app
+        if: runner.os != 'Linux'
         working-directory: desktop
         run: npm run smoke:packed
+      - name: Smoke test the packaged app (Linux)
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        # The runner has no display and does not allow the setuid Chromium sandbox.
+        run: xvfb-run -a npm run smoke:packed -- --no-sandbox

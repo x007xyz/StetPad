@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, fmtTime, isDesktop, post, type ModelsResponse } from '../api'
+import { api, fmtTime, isDesktop, PLAIN_KEYS_WARNING, post, type ModelsResponse } from '../api'
 import { Button } from '../components/ui/button'
 import { Dialog, DialogContent } from '../components/ui/dialog'
 import { Select } from '../components/ui/select'
 import { t } from '../i18n'
 import { CAP_LABELS, type Capability, type Role } from './caps'
 import { Providers } from './Providers'
+import { StorageSection } from './Storage'
 
 interface ClipperToken {
   id: string
@@ -283,6 +284,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         <h3 className="sect">模型提供方</h3>
         <p className="muted small">从目录添加提供方，配置密钥和可用模型，并查看余额和用量。</p>
         {models?.providerList && <p className="muted small">{`目前有 ${models.providerList.filter((p) => p.status === 'ready').length} 个提供方可用，${models.models.length} 个模型已启用。`}</p>}
+        {models?.keysEncrypted === false && <p className="small warn">{PLAIN_KEYS_WARNING}</p>}
         <div className="row"><Button onClick={() => setManage(true)}>管理提供方…</Button></div>
         {manage && <Providers onClose={() => setManage(false)} onChanged={() => void reloadProviders()} />}
         {isDesktop && (
@@ -357,6 +359,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
             <p className="muted small" style={{ marginTop: 4 }}>连接码只显示一次，粘贴到浏览器插件即可完成绑定。</p>
           </div>
         )}
+        <StorageSection />
         <h3 className="sect">AI 用量</h3>
         {usage && usage.days.length === 0 && <p className="muted small">最近 30 天没有用量。</p>}
         {usage && usage.days.length > 0 && (

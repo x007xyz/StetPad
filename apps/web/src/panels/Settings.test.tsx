@@ -284,3 +284,27 @@ it('refreshes saved settings after clicking 保存', async () => {
     vi.unstubAllGlobals()
   }
 })
+
+it('warns when saved keys are stored in plain text', async () => {
+  for (const keysEncrypted of [false, true]) {
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url === '/api/models') return Promise.resolve(Response.json({ models: [], default: null, keysEncrypted }))
+      if (url === '/api/model-roles') return Promise.resolve(Response.json({ roles: [] }))
+      if (url === '/api/clipper/tokens') return Promise.resolve(Response.json({ tokens: [] }))
+      if (url === '/api/usage') return Promise.resolve(Response.json({ days: [], totals: {}, today: 0 }))
+      return Promise.resolve(Response.json({}))
+    }))
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => root.render(<Settings onClose={vi.fn()} />))
+      expect(document.body.textContent?.includes('明文')).toBe(!keysEncrypted)
+    } finally {
+      act(() => root.unmount())
+      document.body.replaceChildren()
+      vi.unstubAllGlobals()
+    }
+  }
+})

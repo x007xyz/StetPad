@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 export interface User { id: string; email: string }
@@ -36,8 +36,14 @@ export interface Sql {
   run(sql: string, params?: unknown[]): Promise<void>
   all<T>(sql: string, params?: unknown[]): Promise<T[]>
   close(): Promise<void>
+  /** Runs the statements in one transaction: all of them take effect, or none. */
+  batch?(steps: [sql: string, params?: unknown[]][]): Promise<void>
+  /** Writes a consistent copy of the whole database to `file`. */
+  backup?(file: string): Promise<void>
   /** Column types for the SQLite engine. */
   types: { blob: string; serial: string; int: string }
+  /** The database file, when it is one. */
+  file?: string
 }
 
 export async function sqliteSql(dataDir: string): Promise<Sql> {
@@ -58,10 +64,15 @@ export async function sqliteSql(dataDir: string): Promise<Sql> {
   const bind = (p: unknown[] = []): unknown[] => p.map((v) => (v instanceof Uint8Array && !Buffer.isBuffer(v) ? Buffer.from(v) : v))
   return {
     types: { blob: 'blob', serial: 'integer primary key autoincrement', int: 'integer' },
+    file: newDb,
     exec: async (sql) => void db.exec(sql),
     run: async (sql, params) => void db.prepare(sql).run(...bind(params)),
     all: async <T>(sql: string, params?: unknown[]) => db.prepare(sql).all(...bind(params)) as T[],
     close: async () => void db.close(),
+    batch: async (steps) => db.transaction(() => {
+      for (const [sql, params] of steps) db.prepare(sql).run(...bind(params))
+    })(),
+    backup: async (file) => void (await db.backup(file)),
   }
 }
 
@@ -246,6 +257,19 @@ export class Store {
     return (await this.sql.all<{ id: string }>('select id from documents where deleted_at is not null and deleted_at < ?', [cutoff])).map((r) => r.id)
   }
 
+  /** Size of the database file and how much of it is free pages that compacting would give back. */
+  async storageInfo(): Promise<{ bytes: number; freeBytes: number }> {
+    const one = async (pragma: string): Promise<number> => Number(Object.values((await this.one<Record<string, number>>(`pragma ${pragma}`)) ?? {})[0] ?? 0)
+    const pageSize = await one('page_size')
+    const wal = this.sql.file && existsSync(this.sql.file + '-wal') ? statSync(this.sql.file + '-wal').size : 0
+    return { bytes: (await one('page_count')) * pageSize + wal, freeBytes: (await one('freelist_count')) * pageSize }
+  }
+  /** Rewrites the database without its free pages, so the file shrinks after deletions. */
+  async compact(): Promise<void> {
+    await this.sql.exec('vacuum')
+    await this.sql.exec('pragma wal_checkpoint(truncate)')
+  }
+
   // --- search and plain text
   /** The documents a user may read: their own. */
   private static SCOPE = 'user_id = ?'
@@ -389,21 +413,88 @@ export class Store {
   async latestVersionContent(documentId: string): Promise<string | null> {
     return (await this.one<{ content_json: string }>('select content_json from versions where document_id = ? order by created_at desc limit 1', [documentId]))?.content_json ?? null
   }
-  /** Thin out automatic versions: keep named ones, and one automatic version per hour once older than a day. */
-  async pruneVersions(documentId: string): Promise<number> {
-    const rows = await this.sql.all<{ id: string; label: string | null; created_at: number }>("select id, label, created_at from versions where document_id = ? and trigger = 'auto' order by created_at desc", [documentId])
-    const cutoff = Date.now() - 24 * 3600_000
-    const seen = new Set<number>()
-    let removed = 0
-    for (const r of rows) {
-      if (r.label || r.created_at > cutoff) continue
-      const hour = Math.floor(r.created_at / 3600_000)
-      if (!seen.has(hour)) {
-        seen.add(hour)
-        continue
+  /**
+   * Thin out the versions the system made. Named versions and the ones a person made (manual, reviewed,
+   * import, restore) are never removed. Automatic versions: all from the last day, then one per hour,
+   * then one per day once older than 30 days. Before / after AI versions: all from the last 30 days,
+   * then one of each per day. The newest version of each hour or day is the one kept. The version just
+   * before a restore is also kept: when nothing changed since it, it stands in for the pre-restore copy.
+   */
+  async pruneVersions(documentId: string, now = Date.now()): Promise<number> {
+    const rows = await this.sql.all<{ id: string; label: string | null; trigger: string; created_at: number }>(
+      'select id, label, trigger, created_at from versions where document_id = ? order by created_at desc, rowid desc',
+      [documentId],
+    )
+    const pruned = new Set(['auto', 'before-ai', 'after-ai'])
+    const day = 24 * 3600_000
+    const seen = new Set<string>()
+    const remove: string[] = []
+    for (const [i, r] of rows.entries()) {
+      if (r.label || !pruned.has(r.trigger) || rows[i - 1]?.trigger === 'restore') continue
+      const age = now - r.created_at
+      let bucket: string
+      if (r.trigger === 'auto') {
+        if (age <= day) continue
+        bucket = age > 30 * day ? `d${Math.floor(r.created_at / day)}` : `h${Math.floor(r.created_at / 3600_000)}`
+      } else {
+        if (age <= 30 * day) continue
+        bucket = `d${Math.floor(r.created_at / day)}`
       }
-      await this.sql.run('delete from versions where id = ?', [r.id])
-      removed++
+      const key = `${r.trigger}:${bucket}`
+      if (seen.has(key)) remove.push(r.id)
+      else seen.add(key)
+    }
+    for (const id of remove) await this.sql.run('delete from versions where id = ?', [id])
+    return remove.length
+  }
+  /** Documents that have at least one version. */
+  async documentsWithVersions(): Promise<string[]> {
+    return (await this.sql.all<{ document_id: string }>('select distinct document_id from versions')).map((r) => r.document_id)
+  }
+
+  /**
+   * Merges the streamed text pieces of finished runs started before `before`: each run of consecutive
+   * `text.delta` events becomes one event with the joined text, under the seq of its last piece.
+   * Replaying the events gives the same messages. Returns how many events were removed.
+   */
+  async compactRunEvents(before: number): Promise<number> {
+    const runs = await this.sql.all<{ run_id: string }>(
+      `select e.run_id from ai_events e join ai_runs r on r.id = e.run_id
+       where e.type = 'text.delta' and r.status <> 'running' and r.created_at < ?
+       group by e.run_id having count(*) > 1`,
+      [before],
+    )
+    let removed = 0
+    for (const { run_id } of runs) {
+      const events = await this.sql.all<{ seq: number; type: string; payload_json: string }>(
+        'select seq, type, payload_json from ai_events where run_id = ? order by seq', [run_id])
+      const steps: [string, unknown[]][] = []
+      let group: { seq: number; text: string }[] = []
+      const flush = (): void => {
+        if (group.length > 1) {
+          const last = group.at(-1)!
+          steps.push(['update ai_events set payload_json = ? where run_id = ? and seq = ?', [JSON.stringify({ text: group.map((g) => g.text).join('') }), run_id, last.seq]])
+          for (const g of group.slice(0, -1)) steps.push(['delete from ai_events where run_id = ? and seq = ?', [run_id, g.seq]])
+          removed += group.length - 1
+        }
+        group = []
+      }
+      for (const e of events) {
+        if (e.type !== 'text.delta') {
+          flush()
+          continue
+        }
+        let text = ''
+        try {
+          text = String((JSON.parse(e.payload_json) as { text?: unknown }).text ?? '')
+        } catch {
+          // An unreadable piece adds no text, as when it is replayed.
+        }
+        group.push({ seq: e.seq, text })
+      }
+      flush()
+      if (this.sql.batch) await this.sql.batch(steps)
+      else for (const [q, p] of steps) await this.sql.run(q, p)
     }
     return removed
   }
@@ -591,6 +682,17 @@ export class Store {
   }
   setSetting(userId: string, key: string, value: string): Promise<void> {
     return this.sql.run('insert into settings(user_id, key, value) values (?, ?, ?) on conflict(user_id, key) do update set value = excluded.value', [userId, key, value])
+  }
+  /** Replaces a setting and overwrites the old value on disk, for secrets that were stored unprotected. */
+  async replaceSettingSecurely(userId: string, key: string, value: string): Promise<void> {
+    await this.sql.exec('pragma secure_delete = on')
+    try {
+      await this.setSetting(userId, key, value)
+      // Copies the zeroed pages into the main file and empties the write-ahead log that held the old value.
+      await this.sql.exec('pragma wal_checkpoint(truncate)')
+    } finally {
+      await this.sql.exec('pragma secure_delete = off')
+    }
   }
 
   // --- browser clipper tokens

@@ -189,7 +189,7 @@ async function checkForUpdates(): Promise<void> {
           cancelId: 1,
         })
         if (r.response !== 0) return
-        const deb = info.files.find((f) => f.url.endsWith('.deb'))?.url ?? info.path
+        const deb = info.files?.find((f) => f.url.endsWith('.deb'))?.url ?? info.path
         const url = feed ? new URL(deb, feed.endsWith('/') ? feed : `${feed}/`).href : `https://github.com/x007xyz/StetPad/releases/tag/v${info.version}`
         if (url.startsWith('https://')) void shell.openExternal(url)
       })

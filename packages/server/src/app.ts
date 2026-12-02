@@ -14,6 +14,7 @@ import { WebSocketServer } from 'ws'
 import * as Y from 'yjs'
 import { AgentRuntime, cleanContext, contextNote, PRESETS } from './agent'
 import { AssetFiles, newAssetId, parseRange, TooLargeError, type AssetKind } from './assets'
+import { backupDatabase, backupDue } from './backup'
 import { collectAssets, referencedAssetIds } from './gc'
 import { Collab, docPlainText, type VersionContent } from './collab'
 import { applyBlocks, blocksToDocx, blocksToHtml, blocksToMarkdown, docFromBlocks, fileToBlocks, pdfPageCount, renderPdfPage, type Block, type SkippedPageReason } from './content'
@@ -87,6 +88,11 @@ export interface ServerConfig {
   assetGc?: boolean
   /** How long an unreferenced upload is kept before collection. Default 7 days. */
   assetGraceDays?: number
+  /**
+   * Copies of the database, taken when the newest one is older than `everyHours` (checked 10 minutes after
+   * start, then hourly, and on close). Default: `backups` in `dataDir`, every 24 hours, the newest 7 kept. False turns them off.
+   */
+  backup?: false | { dir?: string; everyHours?: number; keep?: number }
   /** Transport for link previews (tests). Default: the global fetch. */
   unfurlFetch?: typeof fetch
   /** Address lookup for link previews (tests). Default: the system resolver. */
@@ -120,6 +126,8 @@ export interface RunningServer {
   gcAssets: (opts?: { graceMs?: number }) => Promise<{ scanned: number; removed: string[] }>
   /** Purges every document trashed longer than AIW_TRASH_DAYS ago, now (tests). Returns the purged ids. */
   purgeTrash: (opts?: { now?: number }) => Promise<string[]>
+  /** Backs up the database now, whether or not one is due. Null when backups are off or the database cannot be copied. */
+  backupNow: () => Promise<string | null>
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -2132,14 +2140,45 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     gcTimers.daily.unref()
   }
 
+  const backup = config.backup === false ? null : {
+    dir: config.backup?.dir ?? join(config.dataDir, 'backups'),
+    everyMs: (config.backup?.everyHours ?? 24) * 3600_000,
+    keep: config.backup?.keep ?? 7,
+  }
+  let backingUp: Promise<string | null> | null = null
+  const backupNow = (): Promise<string | null> => {
+    if (!backup) return Promise.resolve(null)
+    backingUp ??= backupDatabase(sql, backup)
+      .then((file) => {
+        if (file) console.log(`[backup] wrote ${file}`)
+        return file
+      })
+      .finally(() => { backingUp = null })
+    return backingUp
+  }
+  const backupTimers: { first?: ReturnType<typeof setTimeout>; hourly?: ReturnType<typeof setInterval> } = {}
+  if (backup) {
+    const check = (): void => {
+      if (backupDue(backup.dir, backup.everyMs)) void backupNow().catch((err) => console.error('[backup] failed', err))
+    }
+    backupTimers.first = setTimeout(check, 10 * 60_000)
+    backupTimers.first.unref()
+    backupTimers.hourly = setInterval(check, 3600_000)
+    backupTimers.hourly.unref()
+  }
+
   return {
     port,
     token: localToken,
     gcAssets,
     purgeTrash,
+    backupNow,
     close: async () => {
       if (gcTimers.first) clearTimeout(gcTimers.first)
       if (gcTimers.daily) clearInterval(gcTimers.daily)
+      if (backupTimers.first) clearTimeout(backupTimers.first)
+      if (backupTimers.hourly) clearInterval(backupTimers.hourly)
+      await backingUp?.catch(() => {})
       await uploads.close()
       external.stopAll()
       collab.hocuspocus.flushPendingStores()
@@ -2150,6 +2189,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       const closed = new Promise<void>((r) => http.close(() => r()))
       http.closeAllConnections?.()
       await closed
+      // Sessions shorter than the first check still leave a copy behind.
+      if (backup && backupDue(backup.dir, backup.everyMs)) await backupNow().catch((err) => console.error('[backup] failed', err))
       await store.close()
     },
   }

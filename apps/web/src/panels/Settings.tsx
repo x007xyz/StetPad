@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, fmtTime, isDesktop, PLAIN_KEYS_WARNING, post, type ModelsResponse } from '../api'
 import { Button } from '../components/ui/button'
 import { Dialog, DialogContent } from '../components/ui/dialog'
 import { Select } from '../components/ui/select'
 import { t } from '../i18n'
 import { CAP_LABELS, type Capability, type Role } from './caps'
-import { Providers } from './Providers'
 import { StorageSection } from './Storage'
+
+const Providers = lazy(() => import('./Providers').then((m) => ({ default: m.Providers })))
 
 interface ClipperToken {
   id: string
@@ -286,7 +287,11 @@ export function Settings({ onClose }: { onClose: () => void }) {
         {models?.providerList && <p className="muted small">{`目前有 ${models.providerList.filter((p) => p.status === 'ready').length} 个提供方可用，${models.models.length} 个模型已启用。`}</p>}
         {models?.keysEncrypted === false && <p className="small warn">{PLAIN_KEYS_WARNING}</p>}
         <div className="row"><Button onClick={() => setManage(true)}>管理提供方…</Button></div>
-        {manage && <Providers onClose={() => setManage(false)} onChanged={() => void reloadProviders()} />}
+        {manage && (
+          <Suspense fallback={null}>
+            <Providers onClose={() => setManage(false)} onChanged={() => void reloadProviders()} />
+          </Suspense>
+        )}
         {isDesktop && (
           <>
             <h3 className="sect">外部 Agent</h3>

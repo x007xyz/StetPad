@@ -1,5 +1,5 @@
 import { ChevronRight, ChevronsLeft, FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, PanelLeft, Pencil, Plus, Search, Settings as SettingsIcon, Trash, Trash2 } from 'lucide-react'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { api, ApiError, post, type DocMeta, type Folder } from './api'
 import { go, type Session } from './App'
 import { ConfirmHost, confirmAction } from './components/confirm'
@@ -7,11 +7,12 @@ import { Button } from './components/ui/button'
 import { Dialog, SheetContent } from './components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './components/ui/dropdown-menu'
 import { Tip, TooltipProvider } from './components/ui/tooltip'
-import { Settings } from './panels/Settings'
 import { useMedia } from './lib/useMedia'
 import { isImeComposing } from './lib/keyboard'
 import { cn } from './lib/utils'
 import { SearchDialog } from './SearchDialog'
+
+const Settings = lazy(() => import('./panels/Settings').then((m) => ({ default: m.Settings })))
 
 const SIDEBAR_KEY = 'aiw.sidebar'
 
@@ -219,7 +220,11 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
           )}
           <div className="flex min-w-0 flex-1 flex-col">{children}</div>
         </div>
-        {settings && <Settings onClose={() => setSettings(false)} />}
+        {settings && (
+          <Suspense fallback={null}>
+            <Settings onClose={() => setSettings(false)} />
+          </Suspense>
+        )}
         {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
         <ConfirmHost />
         {toast && <Toast key={toast.nonce} text={toast.text} error={toast.error} onClose={() => setToast(null)} />}

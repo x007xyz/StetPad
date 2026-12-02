@@ -123,6 +123,35 @@ export interface RunningServer {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Content Security Policy of the web app page. The page holds the token for the whole local API, so only
+ * this server's scripts may run. Images, media and embeds (link cards, pasted images, video players,
+ * a remote draw.io) may come from the web.
+ */
+export function appCsp(port: number, drawioUrl?: string): string {
+  let drawioOrigin = ''
+  try {
+    if (drawioUrl) drawioOrigin = new URL(drawioUrl).origin
+  } catch {
+    // An unparsable drawioUrl cannot be framed anyway.
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https: http:",
+    "media-src 'self' data: blob: https: http:",
+    "font-src 'self' data:",
+    `connect-src 'self' data: blob: ws://127.0.0.1:${port} ws://localhost:${port}`,
+    `frame-src 'self' https:${drawioOrigin && !drawioOrigin.startsWith('https:') ? ' ' + drawioOrigin : ''}`,
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ')
+}
 /** Days a trashed document is kept before it is purged. AIW_TRASH_DAYS, default 30. */
 const trashDaysFromEnv = (raw: string | undefined): number => {
   const n = raw && raw.trim() !== '' ? Number(raw) : NaN
@@ -2055,6 +2084,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     app.get('*', (c) => {
       const p = c.req.path
       if (p.startsWith('/api/') || p === '/drawio' || p.startsWith('/drawio/')) return c.json({ error: 'not found' }, 404)
+      c.header('content-security-policy', appCsp(port, config.drawioUrl))
       return c.html(index())
     })
   }

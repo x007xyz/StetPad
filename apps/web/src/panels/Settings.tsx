@@ -5,9 +5,9 @@ import { Dialog, DialogContent } from '../components/ui/dialog'
 import { Select } from '../components/ui/select'
 import { t } from '../i18n'
 import { CAP_LABELS, type Capability, type Role } from './caps'
+import { StorageSection } from './Storage'
 
 const Providers = lazy(() => import('./Providers').then((m) => ({ default: m.Providers })))
-import { StorageSection } from './Storage'
 
 interface ClipperToken {
   id: string

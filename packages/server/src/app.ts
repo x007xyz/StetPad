@@ -14,6 +14,7 @@ import { WebSocketServer } from 'ws'
 import * as Y from 'yjs'
 import { AgentRuntime, cleanContext, contextNote, PRESETS } from './agent'
 import { AssetFiles, newAssetId, parseRange, TooLargeError, type AssetKind } from './assets'
+import { backupDatabase, backupDue } from './backup'
 import { collectAssets, referencedAssetIds } from './gc'
 import { Collab, docPlainText, type VersionContent } from './collab'
 import { applyBlocks, blocksToDocx, blocksToHtml, blocksToMarkdown, docFromBlocks, fileToBlocks, pdfPageCount, renderPdfPage, type Block, type SkippedPageReason } from './content'
@@ -87,6 +88,11 @@ export interface ServerConfig {
   assetGc?: boolean
   /** How long an unreferenced upload is kept before collection. Default 7 days. */
   assetGraceDays?: number
+  /**
+   * Copies of the database, taken when the newest one is older than `everyHours` (checked 10 minutes after
+   * start, then hourly, and on close). Default: `backups` in `dataDir`, every 24 hours, the newest 7 kept. False turns them off.
+   */
+  backup?: false | { dir?: string; everyHours?: number; keep?: number }
   /** Transport for link previews (tests). Default: the global fetch. */
   unfurlFetch?: typeof fetch
   /** Address lookup for link previews (tests). Default: the system resolver. */
@@ -122,9 +128,40 @@ export interface RunningServer {
   purgeTrash: (opts?: { now?: number }) => Promise<string[]>
   /** Applies the version and AI event retention now (tests). */
   applyRetention: (opts?: { now?: number }) => Promise<{ versions: number; events: number }>
+  /** Backs up the database now, whether or not one is due. Null when backups are off or the database cannot be copied. */
+  backupNow: () => Promise<string | null>
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Content Security Policy of the web app page. The page holds the token for the whole local API, so only
+ * this server's scripts may run. Images, media and embeds (link cards, pasted images, video players,
+ * a remote draw.io) may come from the web.
+ */
+export function appCsp(port: number, drawioUrl?: string): string {
+  let drawioOrigin = ''
+  try {
+    if (drawioUrl) drawioOrigin = new URL(drawioUrl).origin
+  } catch {
+    // An unparsable drawioUrl cannot be framed anyway.
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https: http:",
+    "media-src 'self' data: blob: https: http:",
+    "font-src 'self' data:",
+    `connect-src 'self' data: blob: ws://127.0.0.1:${port} ws://localhost:${port}`,
+    `frame-src 'self' https:${drawioOrigin && !drawioOrigin.startsWith('https:') ? ' ' + drawioOrigin : ''}`,
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ')
+}
 /** Days a trashed document is kept before it is purged. AIW_TRASH_DAYS, default 30. */
 const trashDaysFromEnv = (raw: string | undefined): number => {
   const n = raw && raw.trim() !== '' ? Number(raw) : NaN
@@ -2067,6 +2104,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     app.get('*', (c) => {
       const p = c.req.path
       if (p.startsWith('/api/') || p === '/drawio' || p.startsWith('/drawio/')) return c.json({ error: 'not found' }, 404)
+      c.header('content-security-policy', appCsp(port, config.drawioUrl))
       return c.html(index())
     })
   }
@@ -2116,15 +2154,46 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     gcTimers.daily.unref()
   }
 
+  const backup = config.backup === false ? null : {
+    dir: config.backup?.dir ?? join(config.dataDir, 'backups'),
+    everyMs: (config.backup?.everyHours ?? 24) * 3600_000,
+    keep: config.backup?.keep ?? 7,
+  }
+  let backingUp: Promise<string | null> | null = null
+  const backupNow = (): Promise<string | null> => {
+    if (!backup) return Promise.resolve(null)
+    backingUp ??= backupDatabase(sql, backup)
+      .then((file) => {
+        if (file) console.log(`[backup] wrote ${file}`)
+        return file
+      })
+      .finally(() => { backingUp = null })
+    return backingUp
+  }
+  const backupTimers: { first?: ReturnType<typeof setTimeout>; hourly?: ReturnType<typeof setInterval> } = {}
+  if (backup) {
+    const check = (): void => {
+      if (backupDue(backup.dir, backup.everyMs)) void backupNow().catch((err) => console.error('[backup] failed', err))
+    }
+    backupTimers.first = setTimeout(check, 10 * 60_000)
+    backupTimers.first.unref()
+    backupTimers.hourly = setInterval(check, 3600_000)
+    backupTimers.hourly.unref()
+  }
+
   return {
     port,
     token: localToken,
     gcAssets,
     purgeTrash,
     applyRetention,
+    backupNow,
     close: async () => {
       if (gcTimers.first) clearTimeout(gcTimers.first)
       if (gcTimers.daily) clearInterval(gcTimers.daily)
+      if (backupTimers.first) clearTimeout(backupTimers.first)
+      if (backupTimers.hourly) clearInterval(backupTimers.hourly)
+      await backingUp?.catch(() => {})
       await uploads.close()
       external.stopAll()
       collab.hocuspocus.flushPendingStores()
@@ -2135,6 +2204,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       const closed = new Promise<void>((r) => http.close(() => r()))
       http.closeAllConnections?.()
       await closed
+      // Sessions shorter than the first check still leave a copy behind.
+      if (backup && backupDue(backup.dir, backup.everyMs)) await backupNow().catch((err) => console.error('[backup] failed', err))
       await store.close()
     },
   }

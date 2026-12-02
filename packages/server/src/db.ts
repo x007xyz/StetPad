@@ -38,6 +38,8 @@ export interface Sql {
   close(): Promise<void>
   /** Runs the statements in one transaction: all of them take effect, or none. */
   batch?(steps: [sql: string, params?: unknown[]][]): Promise<void>
+  /** Writes a consistent copy of the whole database to `file`. */
+  backup?(file: string): Promise<void>
   /** Column types for the SQLite engine. */
   types: { blob: string; serial: string; int: string }
 }
@@ -67,6 +69,7 @@ export async function sqliteSql(dataDir: string): Promise<Sql> {
     batch: async (steps) => db.transaction(() => {
       for (const [sql, params] of steps) db.prepare(sql).run(...bind(params))
     })(),
+    backup: async (file) => void (await db.backup(file)),
   }
 }
 

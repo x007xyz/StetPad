@@ -162,17 +162,34 @@ async function handleDeepLink(rawUrl: string): Promise<void> {
 /**
  * Auto-update from the GitHub releases in `build.publish` (packed into app-update.yml),
  * or from a generic feed in AIW_UPDATE_URL. Only in a packaged build; macOS also needs
- * a signed build; on Linux the .deb asks for the admin password to install.
+ * a signed build. On Linux the update is not installed for the user: installing a .deb runs
+ * package scripts as root from a user-writable cache, so the release page is opened instead.
  */
 async function checkForUpdates(): Promise<void> {
   const feed = process.env.AIW_UPDATE_URL
   if (!app.isPackaged) return
+  if (feed && !feed.startsWith('https://')) {
+    console.error('ignoring AIW_UPDATE_URL: updates are only fetched over https')
+    return
+  }
   if (!feed && !fs.existsSync(join(process.resourcesPath, 'app-update.yml'))) return
   try {
     const updater = await import('electron-updater')
     // Node only finds the CommonJS getter for autoUpdater on the default export.
     const { autoUpdater } = (updater as { default?: typeof updater }).default ?? updater
     if (feed) autoUpdater.setFeedURL({ provider: 'generic', url: feed })
+    if (process.platform === 'linux') {
+      autoUpdater.autoDownload = false
+      autoUpdater.on('update-available', async (info) => {
+        const zh = await rendererInChinese(BrowserWindow.getAllWindows()[0] ?? null)
+        const r = await dialog.showMessageBox({
+          message: zh ? `新版本 ${info.version} 可用` : `Version ${info.version} is available`,
+          detail: zh ? '下载新的 .deb 安装包后用 apt 安装。' : 'Download the new .deb package and install it with apt.',
+          buttons: zh ? ['打开下载页', '稍后'] : ['Open download page', 'Later'],
+        })
+        if (r.response === 0) void shell.openExternal(feed ?? 'https://github.com/x007xyz/StetPad/releases/latest')
+      })
+    }
     autoUpdater.on('update-downloaded', async (info) => {
       const zh = await rendererInChinese(BrowserWindow.getAllWindows()[0] ?? null)
       const r = await dialog.showMessageBox({

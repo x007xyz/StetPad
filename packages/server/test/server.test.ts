@@ -1,4 +1,4 @@
-import { blockText, decide, findBlock, insertBlock, listChanges, projectBlocks, trackedReplace } from '@stetpad/crdt'
+import { blockText, decide, findBlock, listChanges, projectBlocks, trackedReplace } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { Document, ImageRun, Packer, Paragraph } from 'docx'
 import { strToU8, zipSync } from 'fflate'

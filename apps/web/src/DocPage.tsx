@@ -1,5 +1,5 @@
 import { getLang, t } from './i18n'
-import { addComment, blocks, blockIdOf, changesInBlock, content, decide, deleteComment, findBlock, listChanges, listComments, listDecided, decideAndLog, type DecidedChange, projectBlocks, replyToComment, resolveComment, revisedFootnotes, type CommentView, type PendingChange } from '@stetpad/crdt'
+import { addComment, blocks, blockIdOf, changesInBlock, content, deleteComment, findBlock, listChanges, listComments, listDecided, decideAndLog, type DecidedChange, projectBlocks, replyToComment, resolveComment, revisedFootnotes, type CommentView, type PendingChange } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { Editor } from '@tiptap/core'
 import { editorExtensions, type EditorExtensionOptions } from './editor/extensions'

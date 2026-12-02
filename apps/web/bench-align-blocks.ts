@@ -47,7 +47,7 @@ try {
             env.gc()
             const startBytes = env.performance.memory.usedJSHeapSize
             const start = performance.now()
-            let rows
+            let rows: unknown
             for (let i = 0; i < batch; i++) rows = env.alignBlocks(a, b)
             const duration = (performance.now() - start) / batch
             return { duration, bytes: env.performance.memory.usedJSHeapSize - startBytes, output: JSON.stringify(rows) }
@@ -57,7 +57,7 @@ try {
           const heap = () => { const { heapUsed, arrayBuffers } = process.memoryUsage(); return heapUsed + arrayBuffers }
           const startBytes = heap()
           const start = performance.now()
-          let rows
+          let rows: unknown
           for (let i = 0; i < batch; i++) rows = nodeAlign(a, b)
           duration = (performance.now() - start) / batch
           bytes = heap() - startBytes

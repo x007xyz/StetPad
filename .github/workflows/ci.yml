@@ -90,9 +90,16 @@ jobs:
         env:
           # Code signing. Leave the secrets unset to build unsigned.
           #   Windows: CSC_LINK (base64 .pfx or URL) + CSC_KEY_PASSWORD
-          #   macOS:   CSC_LINK + CSC_KEY_PASSWORD, and remove `mac.identity: null` in desktop/package.json
+          #   macOS:   CSC_LINK + CSC_KEY_PASSWORD (without them the app is signed ad hoc)
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          # electron-builder skips signing in pull requests; sign anyway so the release signing path is tested.
+          # Fork pull requests get no secrets, so they are signed ad hoc.
+          CSC_FOR_PULL_REQUEST: true
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: codesign --verify --deep --strict --verbose=2 release/mac*/Stetpad.app
       - name: Smoke test the packaged app
         if: runner.os != 'Linux'
         working-directory: desktop

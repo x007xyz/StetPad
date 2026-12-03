@@ -1,6 +1,6 @@
 import { parseHTML } from 'linkedom'
 import { describe, expect, it } from 'vitest'
-import { prepareDocumentForDefuddle } from '../src/lib/dom-prep'
+import { prepareDocumentForDefuddle, restoreCoverImage } from '../src/lib/dom-prep'
 import { detectBrowserName, parseConnectionCode, sha256Base64Url, toBase64Url } from '../src/lib/pkce'
 
 describe('clipper PKCE and connection code helpers', () => {
@@ -71,5 +71,30 @@ describe('prepareDocumentForDefuddle', () => {
     // Original DOM untouched
     expect(document.querySelector('a')!.getAttribute('href')).toBe('/docs/guide')
     expect(document.body.textContent).toContain('PROMPT INJECTION')
+  })
+})
+
+describe('restoreCoverImage', () => {
+  const page = parseHTML(
+    '<!doctype html><html><body><article><img src="https://example.com/cover.jpg?w=400" srcset="https://example.com/cover-1600.jpg 1600w" alt="Cover"><p>Text</p></article></body></html>',
+  ).document as unknown as Document
+  const content = (html: string) => parseHTML(`<!doctype html><html><body>${html}</body></html>`).document.body as unknown as Element
+
+  it('puts back the cover image Defuddle moved into metadata', () => {
+    const body = content('<p>Text</p>')
+    restoreCoverImage(body, 'https://example.com/cover-1600.jpg', page)
+    const img = body.firstElementChild!
+    expect(img.tagName).toBe('IMG')
+    expect(img.getAttribute('src')).toBe('https://example.com/cover-1600.jpg')
+    expect(img.getAttribute('alt')).toBe('Cover')
+  })
+
+  it('leaves the content alone when the image is already there or was never shown', () => {
+    const kept = content('<img src="https://example.com/cover.jpg"><p>Text</p>')
+    restoreCoverImage(kept, 'https://example.com/cover.jpg', page)
+    expect(kept.querySelectorAll('img')).toHaveLength(1)
+    const metaOnly = content('<p>Text</p>')
+    restoreCoverImage(metaOnly, 'https://example.com/og-only.jpg', page)
+    expect(metaOnly.querySelector('img')).toBeNull()
   })
 })

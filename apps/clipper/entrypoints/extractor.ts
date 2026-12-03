@@ -1,6 +1,6 @@
 import { blocksToMarkdown, domToBlocks, type Block } from '@stetpad/clip'
 import Defuddle from 'defuddle'
-import { prepareDocumentForDefuddle } from '../src/lib/dom-prep'
+import { prepareDocumentForDefuddle, restoreCoverImage } from '../src/lib/dom-prep'
 import type { ExtractedPage } from '../src/lib/types'
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024
@@ -57,6 +57,7 @@ function extract(): ExtractedPage {
   const parsed = new Defuddle(cloned, { url }).parse()
   const contentHtml = parsed.content || cloned.body?.innerHTML || ''
   const htmlDoc = new DOMParser().parseFromString(`<!doctype html><html><body>${contentHtml}</body></html>`, 'text/html')
+  if (parsed.content) restoreCoverImage(htmlDoc.body, parsed.image, cloned)
   let articleBlocks = domToBlocks(htmlDoc.body, { baseUrl: url })
   if (articleBlocks.length === 0) {
     articleBlocks = domToBlocks(cloned.body, { baseUrl: url })

@@ -96,3 +96,30 @@ export function prepareDocumentForDefuddle(doc: Document, pageUrl: string): Docu
 
   return clone
 }
+
+const looseSrc = (url: string): string => url.replace(/^https?:\/\//, '').split('?')[0] ?? ''
+
+function imageUrls(img: Element): string[] {
+  const srcset = (img.getAttribute('srcset') ?? '')
+    .split(',')
+    .map((part) => part.trim().split(/\s+/)[0] ?? '')
+  return [img.getAttribute('src') ?? '', ...srcset].filter(Boolean).map(looseSrc)
+}
+
+/**
+ * Defuddle drops an uncaptioned inline image that matches the page's og:image and only reports it as
+ * metadata. Put it back at the top of the extracted content when the page really showed it.
+ */
+export function restoreCoverImage(content: Element, coverUrl: string | undefined, page: Document): void {
+  if (!coverUrl || coverUrl.startsWith('data:')) return
+  const cover = looseSrc(coverUrl)
+  const matches = (img: Element) => imageUrls(img).includes(cover)
+  if ([...content.querySelectorAll('img')].some(matches)) return
+  const shown = [...page.querySelectorAll('body img')].find(matches)
+  if (!shown) return
+  const img = content.ownerDocument.createElement('img')
+  img.setAttribute('src', coverUrl)
+  const alt = shown.getAttribute('alt')
+  if (alt) img.setAttribute('alt', alt)
+  content.insertBefore(img, content.firstChild)
+}

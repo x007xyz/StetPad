@@ -168,6 +168,8 @@ const BLOCK_TAGS = new Set([
 ])
 
 const collapse = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim()
+/** Collapses TeX onto one line, dropping `%` comments that would otherwise swallow the rest of it. */
+const collapseTex = (s: string): string => collapse(s.replace(/(^|[^\\])%[^\n]*/g, '$1'))
 const tagOf = (el: { tagName: string }): string => String(el.tagName).toUpperCase()
 const isBlockChild = (el: { tagName: string }): boolean => {
   const tag = tagOf(el)
@@ -320,8 +322,11 @@ function extractMathTex(el: any): { tex: string; display: boolean } | null {
   }
   if (tag === 'MATH') {
     const ann = el.querySelector?.('annotation[encoding="application/x-tex"]') ?? el.querySelector?.('annotation')
-    // Defuddle rewrites formulas to bare MathML with the source in data-latex.
-    const tex = collapse(ann?.textContent ?? el.getAttribute?.('data-latex') ?? el.getAttribute?.('alttext') ?? '')
+    // Defuddle rewrites formulas to bare MathML with the source in data-latex. For MathML without TeX
+    // source it falls back to the text content, which is not TeX (a fraction a/b reads "ab").
+    const dataLatex = el.getAttribute?.('data-latex')
+    const latex = dataLatex && collapse(dataLatex) !== collapse(el.textContent) ? dataLatex : null
+    const tex = collapseTex(ann?.textContent ?? latex ?? el.getAttribute?.('alttext') ?? '')
     return tex ? { tex, display: el.getAttribute?.('display') === 'block' } : null
   }
   if (hasClass(el, 'katex-display')) {

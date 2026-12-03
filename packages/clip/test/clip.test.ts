@@ -154,6 +154,15 @@ describe('@stetpad/clip domToBlocks', () => {
     ])
   })
 
+  it('drops TeX comments and ignores data-latex that only repeats the MathML text', () => {
+    expect(parse('<p><math data-latex="a % first term\n+ b \\% c"><mi>a</mi></math></p>')).toEqual([
+      { type: 'paragraph', attrs: {}, delta: [{ insert: '$a + b \\% c$' }] },
+    ])
+    expect(parse('<p><math data-latex="ab"><mfrac><mi>a</mi><mi>b</mi></mfrac></math></p>')).toEqual([
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'ab' }] },
+    ])
+  })
+
   it('converts callouts and strips hidden prompt-injection elements', () => {
     const blocks = parse(
       '<aside>Remember this</aside>' +

@@ -1,5 +1,5 @@
 import { blocksToMarkdown, domToBlocks, type Block } from '@stetpad/clip'
-import Defuddle from 'defuddle'
+import { parseArticle } from '../src/lib/article'
 import { prepareDocumentForDefuddle } from '../src/lib/dom-prep'
 import type { ExtractedPage } from '../src/lib/types'
 
@@ -54,7 +54,7 @@ function extractSelectionBlocks(baseUrl: string): Block[] {
 function extract(): ExtractedPage {
   const url = location.href
   const cloned = prepareDocumentForDefuddle(document, url)
-  const parsed = new Defuddle(cloned, { url }).parse()
+  const parsed = parseArticle(cloned, url)
   const contentHtml = parsed.content || cloned.body?.innerHTML || ''
   const htmlDoc = new DOMParser().parseFromString(`<!doctype html><html><body>${contentHtml}</body></html>`, 'text/html')
   let articleBlocks = domToBlocks(htmlDoc.body, { baseUrl: url })

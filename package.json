@@ -15,5 +15,11 @@
     "@playwright/test": "^1.65.1",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
+  },
+  "pnpm": {
+    "overrides": {
+      "katex": "^0.18.11",
+      "cross-spawn": "^7.1.2"
+    }
   }
 }

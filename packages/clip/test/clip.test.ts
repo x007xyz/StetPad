@@ -147,6 +147,28 @@ describe('@stetpad/clip domToBlocks', () => {
     ])
   })
 
+  it('reads the TeX that Defuddle leaves in data-latex on bare MathML', () => {
+    expect(parse('<math display="block" data-latex="E = mc^2"><mi>E</mi></math><p>Inline <math data-latex="a+b"><mi>a</mi></math> formula</p>')).toEqual([
+      { type: 'codeBlock', attrs: { language: 'math' }, delta: [{ insert: 'E = mc^2' }] },
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'Inline $a+b$ formula' }] },
+    ])
+  })
+
+  it('drops TeX comments and ignores data-latex that only repeats the MathML text', () => {
+    expect(parse('<p><math data-latex="a % first term\n+ b \\% c"><mi>a</mi></math></p>')).toEqual([
+      { type: 'paragraph', attrs: {}, delta: [{ insert: '$a + b \\% c$' }] },
+    ])
+    expect(parse('<p><math data-latex="ab"><mfrac><mi>a</mi><mi>b</mi></mfrac></math></p>')).toEqual([
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'ab' }] },
+    ])
+    expect(parse('<math display="block" data-latex="\\frac{a}{b}">\\frac{a}{b}</math>')).toEqual([
+      { type: 'codeBlock', attrs: { language: 'math' }, delta: [{ insert: '\\frac{a}{b}' }] },
+    ])
+    expect(parse('<p><math data-latex="" alttext="\\frac{a}{b}"><mfrac><mi>a</mi><mi>b</mi></mfrac></math></p>')).toEqual([
+      { type: 'paragraph', attrs: {}, delta: [{ insert: '$\\frac{a}{b}$' }] },
+    ])
+  })
+
   it('converts callouts and strips hidden prompt-injection elements', () => {
     const blocks = parse(
       '<aside>Remember this</aside>' +

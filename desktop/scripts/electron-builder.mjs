@@ -12,6 +12,12 @@ if (existsSync(join(desktop, 'drawio', 'index.html'))) {
   // Copied next to the app, outside the asar archive, so main.ts can point the server at it.
   config.extraResources = [{ from: 'drawio', to: 'drawio' }]
 }
+if (!process.env.CSC_LINK && !process.env.CSC_NAME) {
+  // Without a certificate, sign ad hoc: an arm64 app with no valid signature is reported as "damaged"
+  // once downloaded, while an ad hoc one can be opened from Privacy & Security.
+  // Ad hoc signing with the hardened runtime would refuse to load Electron's frameworks.
+  config.mac = { ...config.mac, identity: '-', hardenedRuntime: false }
+}
 mkdirSync(join(desktop, 'dist'), { recursive: true })
 const file = join(desktop, 'dist', 'electron-builder.json')
 writeFileSync(file, JSON.stringify(config, null, 2))

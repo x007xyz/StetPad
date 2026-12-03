@@ -97,6 +97,8 @@ open "release/mac-arm64/Stetpad.app"
 
 `npm run dist` 生成安装包：macOS 是 dmg 和 zip，Windows 是 NSIS 安装程序，Linux 是 deb 安装包（Debian、Ubuntu 用 `sudo apt install ./stetpad-desktop_*.deb` 安装），都放在 `desktop/release/`。
 
+macOS 安装包没有 Apple 开发者证书，只做了临时（ad hoc）签名。从网上下载后第一次打开会被拦下：先打开一次，再到「系统设置 → 隐私与安全性」点「仍要打开」；也可以运行 `xattr -dr com.apple.quarantine /Applications/Stetpad.app`。
+
 发布新版本：先改 `desktop/package.json` 的 `version`，再推送同名标签（如 `v0.2.0`）。[release 工作流](.github/workflows/release.yml)会在三个平台上打包，把安装包和更新清单（`latest*.yml`）上传到一个草稿 GitHub Release。把草稿发布出去之后，已安装的应用启动时就能检查到更新。设置 `AIW_UPDATE_URL` 可以改用自己的 https 更新源（electron-updater 的 generic 格式）。自动更新在 macOS 上要求签过名的应用；Linux 上只提示有新版本并打开下载页，需要手动用 apt 安装新的 deb。
 
 开发时也可以不打包，直接在浏览器里用：

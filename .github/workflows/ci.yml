@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with: { node-version: 22, cache: pnpm }
       - name: Configure node-gyp for Visual Studio 2026
         if: runner.os == 'Windows'
@@ -43,7 +43,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with: { node-version: 22 }
       - run: corepack enable && corepack prepare pnpm@9.10.0 --activate
       - run: pnpm install --frozen-lockfile
@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with: { node-version: 22, cache: pnpm }
       # Packing only bundles workspace sources; the app loads better-sqlite3 from desktop/node_modules.
       # Skipping install scripts avoids compiling it for Node, which needs Visual Studio on Windows.

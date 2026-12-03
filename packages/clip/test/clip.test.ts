@@ -147,6 +147,13 @@ describe('@stetpad/clip domToBlocks', () => {
     ])
   })
 
+  it('reads the TeX that Defuddle leaves in data-latex on bare MathML', () => {
+    expect(parse('<math display="block" data-latex="E = mc^2"><mi>E</mi></math><p>Inline <math data-latex="a+b"><mi>a</mi></math> formula</p>')).toEqual([
+      { type: 'codeBlock', attrs: { language: 'math' }, delta: [{ insert: 'E = mc^2' }] },
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'Inline $a+b$ formula' }] },
+    ])
+  })
+
   it('converts callouts and strips hidden prompt-injection elements', () => {
     const blocks = parse(
       '<aside>Remember this</aside>' +

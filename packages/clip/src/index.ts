@@ -320,7 +320,8 @@ function extractMathTex(el: any): { tex: string; display: boolean } | null {
   }
   if (tag === 'MATH') {
     const ann = el.querySelector?.('annotation[encoding="application/x-tex"]') ?? el.querySelector?.('annotation')
-    const tex = collapse(ann?.textContent ?? el.getAttribute?.('alttext') ?? '')
+    // Defuddle rewrites formulas to bare MathML with the source in data-latex.
+    const tex = collapse(ann?.textContent ?? el.getAttribute?.('data-latex') ?? el.getAttribute?.('alttext') ?? '')
     return tex ? { tex, display: el.getAttribute?.('display') === 'block' } : null
   }
   if (hasClass(el, 'katex-display')) {

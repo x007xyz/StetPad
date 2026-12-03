@@ -1,7 +1,6 @@
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
-import { MAX_IMPORT_BLOCKS } from '@stetpad/clip'
-import { blocks as yBlocks, type CommentView, insertBlock, listComments, newBlockId, newChangeId, projectBlocks, trackedInsertBlock } from '@stetpad/crdt'
+import { type CommentView, listComments, projectBlocks, } from '@stetpad/crdt'
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { createHash, randomBytes } from 'node:crypto'
@@ -12,24 +11,20 @@ import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import * as Y from 'yjs'
-import { AgentRuntime, cleanContext, contextNote, PRESETS } from './agent'
+import { AgentRuntime, cleanContext, contextNote, } from './agent'
 import { AssetFiles, newAssetId, parseRange, TooLargeError } from './assets'
 import { backupDatabase, backupDue } from './backup'
 import { collectAssets, referencedAssetIds } from './gc'
-import { Collab, type VersionContent } from './collab'
-import { applyBlocks, blocksToDocx, blocksToHtml, blocksToMarkdown, docFromBlocks, fileToBlocks, pdfPageCount, renderPdfPage, type Block, type SkippedPageReason } from './content'
-import { sqliteSql, Store, type DocRow, type FolderRow, type Sql, type User } from './db'
-import { ExternalAgents, parseAgentDefs, parseStoredAgents, type AgentDef } from './external'
+import { Collab, } from './collab'
+import { docFromBlocks, pdfPageCount, renderPdfPage, } from './content'
+import { sqliteSql, Store, type FolderRow, type Sql, type User } from './db'
+import { ExternalAgents, parseStoredAgents, } from './external'
 import { generateText } from 'ai'
 import {
-  BUILTIN_ENDPOINTS,
   builtinKey,
   customKey,
   customKeyName,
-  describeProviders,
   listModels,
-  modelPrice,
-  parseCustomProviders,
   parseExtraModels,
   parseIdList,
   parseModelCaps,
@@ -38,27 +33,23 @@ import {
   parseStoredProviders,
   providerKeyNames,
   resolveModel,
-  type CustomProviderInput,
   type ModelInfo,
   type ModelScope,
   type Role,
 } from './models'
 import { editImageBytes, generateImageBytes, IMAGE_EXT, IMAGE_SIZES, type ImageSize, type InputImage } from './images'
-import { ROLES, roleLabel, roleOptions, roleSetting, roleState, SETTABLE_ROLES, type SavedRoles } from './roles'
+import { ROLES, roleSetting, roleState, type SavedRoles } from './roles'
 import { pinnedFetch, unfurl, UnfurlError, type UnfurlDeps } from './unfurl'
-import { discoverModels, fetchBalance } from './provider-api'
-import { catalogFor } from './provider-catalog'
-import { diagramSource, parseRaster, prepareRenders, RenderCache, sanitizeSvg, wordSafeImage } from './render'
+import { RenderCache, wordSafeImage } from './render'
 import { AI_MENTION, handleAiMention } from './mentions'
-import { packageInfo, packageStream, PACKAGE_MAX_BYTES, PackageError, preparePackage, receivePackage, type PackageContext } from './package'
 import { ResumableUploads, UploadGone, type UploadRecord } from './uploads'
 import { buildVtt, TRANSCRIBE_LIMIT, transcribeProviderOf, transcribeVideo, type TranscribeProvider, type Transcriber } from './transcribe'
 import type { Access, Env, RouteDeps } from './routes/context'
 import { registerFolderRoutes, registerSearchRoutes, registerTrashRoutes } from './routes/library'
-import { sanitizeBlocks } from './sanitize-blocks'
+import { registerModelRoutes } from './routes/models'
+import { registerTransferRoutes } from './routes/transfer'
+import { registerVersionRoutes } from './routes/versions'
 import { baseType, FILE_SRC, fileKind, fileName, IMAGE_TYPES, KIND_LABEL, kindLabel, limitOfKind, sizeLabel, uploadLimitOf, VIDEO_TYPES } from './upload-types'
-
-const MAX_VERSION_LABEL_LENGTH = 200
 
 export interface ServerConfig {
   /** The data directory: the SQLite file, assets, renders and uploads live here. */
@@ -124,7 +115,6 @@ class ImageRequestError extends Error {
 const NO_IMAGE_MODEL = '没有可用的图片模型：请在设置里配置 OpenAI、Google 或 OpenRouter 的密钥'
 const NO_IMAGE_EDIT_MODEL = '没有可用的图片编辑模型：请在设置里配置 OpenAI 或 OpenRouter 的密钥'
 const NO_VISION_MODEL = '没有可识别图片的模型，请在设置里选择识图模型'
-const importAssetOwner = (userId: string): string => `import:${userId}`
 
 export interface RunningServer {
   port: number
@@ -533,7 +523,58 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (!folder || folder.user_id !== c.get('user').id) return null
     return { folder, access: 'owner' }
   }
-  const routeDeps: RouteDeps = { store, agent, collab, docFor, folderFor, notFound, purgeDoc }
+  /**
+   * Validates and stores one uploaded file under `id`. Shared by every upload path: a new id for browser uploads,
+   * or an id the client already chose (see PUT /docs/:id/assets/:assetId).
+   */
+  const storeUpload = async (
+    userId: string,
+    documentId: string,
+    id: string,
+    mime: string,
+    name: string | null,
+    body: ReadableStream<Uint8Array> | null,
+    declared?: number,
+    dedup = false,
+  ): Promise<{ ok: true; id: string; size: number } | { ok: false; status: 400 | 413 | 415; error: string }> => {
+    const kind = fileKind(mime)
+    if (!kind) return { ok: false, status: 415, error: '不支持的文件类型' }
+    const limit = limitOfKind(kind, maxVideoBytes)
+    const tooLarge = { ok: false as const, status: 413 as const, error: `${KIND_LABEL[kind]}超过 ${sizeLabel(limit)}` }
+    if (declared !== undefined && declared > limit) return tooLarge
+    if (!body) return { ok: false, status: 400, error: '没有收到文件' }
+    let written: { size: number; sha256: string }
+    try {
+      written = await files.writeStream(id, body, limit)
+    } catch (err) {
+      if (err instanceof TooLargeError) return tooLarge
+      throw err
+    }
+    const { size, sha256 } = written
+    if (size === 0) {
+      await files.remove(id)
+      return { ok: false, status: 400, error: '没有收到文件' }
+    }
+    if (dedup) {
+      // The same bytes already stored for this user: keep one copy and point the new link at it.
+      const existing = await store.findAssetByHash(userId, sha256)
+      if (existing && existing.id !== id) {
+        const meta = await store.getAssetMeta(existing.id)
+        if (meta && meta.storage === 'fs' && meta.mime === mime && (await files.stat(existing.id))) {
+          await files.remove(id)
+          await store.touchAsset(existing.id)
+          return { ok: true, id: existing.id, size: meta.size }
+        }
+      }
+    }
+    await store.addAssetRecord(documentId, { id, mime, size, name, sha256 })
+    return { ok: true, id, size }
+  }
+  const routeDeps: RouteDeps = {
+    store, agent, collab, external, files, renderCache, imageFetch, maxVideoBytes,
+    docFor, folderFor, notFound, purgeDoc, storeUpload, readAsset, seal, keysFor, savedRoles, resolveRole, defaultModelFor,
+    keysEncrypted: () => !!config.secrets && (config.secrets.secure?.() ?? true),
+  }
 
   api.get('/me', (c) => c.json({ user: c.get('user') }))
 
@@ -663,54 +704,6 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
 
   registerFolderRoutes(api, routeDeps)
 
-  // --- images and videos. multipart/form-data with a `file` field, or the raw body with the type in Content-Type.
-  /**
-   * Validates and stores one uploaded file under `id`. Shared by every upload path: a new id for browser uploads,
-   * or an id the client already chose (see PUT /docs/:id/assets/:assetId).
-   */
-  const storeUpload = async (
-    userId: string,
-    documentId: string,
-    id: string,
-    mime: string,
-    name: string | null,
-    body: ReadableStream<Uint8Array> | null,
-    declared?: number,
-    dedup = false,
-  ): Promise<{ ok: true; id: string; size: number } | { ok: false; status: 400 | 413 | 415; error: string }> => {
-    const kind = fileKind(mime)
-    if (!kind) return { ok: false, status: 415, error: '不支持的文件类型' }
-    const limit = limitOfKind(kind, maxVideoBytes)
-    const tooLarge = { ok: false as const, status: 413 as const, error: `${KIND_LABEL[kind]}超过 ${sizeLabel(limit)}` }
-    if (declared !== undefined && declared > limit) return tooLarge
-    if (!body) return { ok: false, status: 400, error: '没有收到文件' }
-    let written: { size: number; sha256: string }
-    try {
-      written = await files.writeStream(id, body, limit)
-    } catch (err) {
-      if (err instanceof TooLargeError) return tooLarge
-      throw err
-    }
-    const { size, sha256 } = written
-    if (size === 0) {
-      await files.remove(id)
-      return { ok: false, status: 400, error: '没有收到文件' }
-    }
-    if (dedup) {
-      // The same bytes already stored for this user: keep one copy and point the new link at it.
-      const existing = await store.findAssetByHash(userId, sha256)
-      if (existing && existing.id !== id) {
-        const meta = await store.getAssetMeta(existing.id)
-        if (meta && meta.storage === 'fs' && meta.mime === mime && (await files.stat(existing.id))) {
-          await files.remove(id)
-          await store.touchAsset(existing.id)
-          return { ok: true, id: existing.id, size: meta.size }
-        }
-      }
-    }
-    await store.addAssetRecord(documentId, { id, mime, size, name, sha256 })
-    return { ok: true, id, size }
-  }
 
   // --- images and videos. multipart/form-data with a `file` field, or the raw body with the type in Content-Type.
   api.post('/docs/:id/assets', async (c) => {
@@ -832,583 +825,9 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     }
   })
 
-  // --- versions
-  api.get('/docs/:id/versions', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    return d ? c.json(await store.listVersions(d.doc.id)) : notFound(c)
-  })
-  api.post('/docs/:id/versions', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    const { label, trigger } = await c.req.json<{ label?: unknown; trigger?: string }>().catch(() => ({} as { label?: unknown; trigger?: string }))
-    if (label !== undefined && typeof label !== 'string') return c.json({ error: '版本标签必须是字符串' }, 400)
-    if (label && label.trim().length > MAX_VERSION_LABEL_LENGTH) return c.json({ error: '版本标签不能超过 200 字' }, 400)
-    const id = await collab.snapshot(d.doc.id, trigger === 'reviewed' ? 'reviewed' : 'manual', c.get('user').email, label?.trim() || undefined)
-    return c.json({ id })
-  })
-  const versionFor = async (c: Context<Env>, id: string) => {
-    const v = await store.getVersion(id)
-    return v && (await docFor(c, v.document_id)) ? v : null
-  }
-  api.get('/versions/:vid', async (c) => {
-    const v = await versionFor(c, c.req.param('vid'))
-    if (!v) return notFound(c)
-    const { content_json, ...meta } = v
-    return c.json({ ...meta, content: JSON.parse(content_json) as VersionContent })
-  })
-  api.patch('/versions/:vid', async (c) => {
-    const v = await versionFor(c, c.req.param('vid'))
-    if (!v) return notFound(c)
-    const body = await c.req.json<{ label?: unknown }>().catch(() => null)
-    if (!body || typeof body !== 'object') return c.json({ error: 'bad request' }, 400)
-    if (body.label !== undefined && typeof body.label !== 'string') return c.json({ error: '版本标签必须是字符串' }, 400)
-    if (body.label && body.label.trim().length > MAX_VERSION_LABEL_LENGTH) return c.json({ error: '版本标签不能超过 200 字' }, 400)
-    await store.labelVersion(v.id, body.label?.trim() ?? '')
-    return c.json({ ok: true })
-  })
-  api.post('/versions/:vid/restore', async (c) => {
-    const v = await versionFor(c, c.req.param('vid'))
-    if (!v) return notFound(c)
-    if (agent.activeRun(v.document_id)) return c.json({ error: 'AI 任务运行中，暂不能恢复' }, 409)
-    const who = c.get('user').email
-    // The current text is saved first; restoring never discards history.
-    await collab.snapshot(v.document_id, 'before-restore', who)
-    const target = (JSON.parse(v.content_json) as VersionContent).revised
-    const { blockIds } = await c.req.json<{ blockIds?: string[] }>().catch(() => ({} as { blockIds?: string[] }))
-    const state = blockIds?.length ? null : await store.getVersionState(v.id)
-    const saved = state?.length ? new Y.Doc() : undefined
-    if (state && saved) Y.applyUpdate(saved, state)
-    await collab.withDoc(v.document_id, (doc) => {
-      applyBlocks(doc, target, blockIds, saved)
-    })
-    await collab.snapshot(v.document_id, 'restore', who)
-    return c.json({ ok: true })
-  })
-
-  // --- import and export
-  api.post('/import/preview', async (c) => {
-    const form = await c.req.formData()
-    const file = form.get('file')
-    if (!(file instanceof File)) return c.json({ error: '没有收到文件' }, 400)
-    try {
-      const userId = c.get('user').id
-      const keys = await keysFor(userId)
-      const visionId = await resolveRole(userId, 'vision')
-      const ocr = visionId
-        ? async (png: Uint8Array): Promise<string> =>
-            (await generateText({ model: resolveModel(visionId, keys), messages: [{ role: 'user', content: [{ type: 'file', data: png, mediaType: 'image/png' }, { type: 'text', text: 'Transcribe all text on this page exactly. Output Markdown: use #/##/### for headings, - for bullets, blank lines between paragraphs. Output only the transcription.' }] }] })).text
-        : undefined
-      let omittedPageCount = 0
-      let skippedPages: number[] = []
-      let skippedPageReason: SkippedPageReason | undefined
-      const docxImages = new Map<string, { id: string; data: Buffer; mime: string; storedSrc?: string | null }>()
-      const docxImageSrcs = new Map<string, string>()
-      const blocks = await fileToBlocks(file.name, new Uint8Array(await file.arrayBuffer()), {
-        ocr,
-        onOmittedPages: (count) => { omittedPageCount = count },
-        onSkippedPages: (pages, reason) => { skippedPages = pages; skippedPageReason = reason },
-        docxImageSrc: (data, mime) => {
-          const type = baseType(mime)
-          const assetMime = type === 'image/jpg' ? 'image/jpeg' : type
-          const key = `${assetMime}:${createHash('sha256').update(data).digest('hex')}`
-          const existing = docxImageSrcs.get(key)
-          if (existing) return existing
-          const id = newAssetId()
-          const src = `/files/${id}`
-          docxImageSrcs.set(key, src)
-          docxImages.set(src, { id, data, mime: assetMime })
-          return src
-        },
-      })
-      const preview: Block[] = []
-      let droppedImages = 0
-      for (const block of blocks) {
-        if (preview.length === MAX_IMPORT_BLOCKS) break
-        const asset = block.type === 'image' && typeof block.attrs.src === 'string' ? docxImages.get(block.attrs.src) : undefined
-        if (asset) {
-          if (asset.storedSrc === undefined) {
-            const stored = await storeUpload(userId, importAssetOwner(userId), asset.id, asset.mime, null, new Blob([asset.data as BlobPart]).stream(), asset.data.byteLength, true)
-            asset.storedSrc = stored.ok ? `/files/${stored.id}` : null
-          }
-          if (asset.storedSrc === null) {
-            droppedImages++
-            continue
-          }
-          block.attrs.src = asset.storedSrc
-        }
-        preview.push(block)
-      }
-      if (preview.length === 0) return c.json({ error: '没有解析出任何内容' }, 422)
-      const omittedBlockCount = blocks.length - droppedImages - preview.length
-      const heading = blocks.find((b) => b.type === 'heading')
-      const title = (heading?.delta.map((d) => d.insert).join('') || file.name.replace(/\.[^.]+$/, '')).slice(0, 80)
-      return c.json({
-        title, blocks: preview,
-        ...(omittedBlockCount > 0 ? { omittedBlockCount } : {}),
-        ...(omittedPageCount > 0 ? { omittedPageCount } : {}),
-        ...(skippedPages.length > 0 ? { skippedPages, skippedPageReason } : {}),
-      })
-    } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : '解析失败' }, 422)
-    }
-  })
-  api.post('/import/create', async (c) => {
-    const body = await c.req.json<{ title?: unknown; blocks?: Block[]; folderId?: unknown }>().catch(() => null)
-    if (!body || typeof body !== 'object' || !Array.isArray(body.blocks)) return c.json({ error: 'bad request' }, 400)
-    const { title, blocks, folderId } = body
-    if (title !== undefined && typeof title !== 'string') return c.json({ error: '文档标题必须是字符串' }, 400)
-    if (folderId !== undefined && folderId !== null && typeof folderId !== 'string') return c.json({ error: '文件夹 ID 必须是字符串或 null' }, 400)
-    const omittedBlockCount = Math.max(0, blocks.length - MAX_IMPORT_BLOCKS)
-    if (omittedBlockCount > 0 && !c.get('token').startsWith('clp_')) {
-      return c.json({ error: `导入内容超过 ${MAX_IMPORT_BLOCKS} 个段落，请拆分后重试。` }, 413)
-    }
-    const folder = folderId ? await folderFor(c, folderId) : null
-    if (folderId && !folder) return notFound(c)
-    const user = c.get('user')
-    const clean = sanitizeBlocks(blocks)
-    const doc = await store.createDoc(user.id, title?.trim() || '导入的文档', Y.encodeStateAsUpdate(docFromBlocks(clean)))
-    const assetIds = new Set(clean.flatMap((b) => b.type === 'image' && typeof b.attrs.src === 'string' && FILE_SRC.test(b.attrs.src)
-      ? [b.attrs.src.slice('/files/'.length)] : []))
-    for (const id of assetIds) await store.claimAsset(id, importAssetOwner(user.id), doc.id)
-    if (folder) await store.setDocFolder(doc.id, folder.folder.id)
-    await collab.snapshot(doc.id, 'import', user.email)
-    return c.json({
-      ...doc,
-      ...(folder ? { folder_id: folder.folder.id } : {}),
-      ...(omittedBlockCount > 0 ? { omittedBlockCount } : {}),
-    })
-  })
-  api.post('/docs/:id/clip', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    const body = await c.req.json<{ blocks?: unknown[]; asSuggestion?: boolean; author?: unknown; reason?: unknown }>().catch(() => ({} as { blocks?: unknown[]; asSuggestion?: boolean; author?: unknown; reason?: unknown }))
-    if (body.author !== undefined && typeof body.author !== 'string') return c.json({ error: '作者必须是字符串' }, 400)
-    if (body.reason !== undefined && typeof body.reason !== 'string') return c.json({ error: '原因必须是字符串' }, 400)
-    if (!Array.isArray(body.blocks) || body.blocks.length === 0) return c.json({ error: '没有可写入的内容' }, 400)
-    const clean = sanitizeBlocks(body.blocks)
-    if (clean.length === 0) return c.json({ error: '没有可写入的内容' }, 400)
-    const asSuggestion = body.asSuggestion !== false
-    const author = (body.author?.trim() || '网页剪藏').slice(0, 40)
-    const reason = (body.reason?.trim() || '来自浏览器网页剪藏').slice(0, 120)
-
-    let changeId: string | null = null
-    let insertedCount = 0
-    await collab.withDoc(d.doc.id, (doc) => {
-      const existing = projectBlocks(doc, 'physical')
-      const onlyBlank = existing.length === 1 && existing[0]!.type === 'paragraph' && existing[0]!.text === ''
-      const toInsert = !onlyBlank && existing.length > 0 && clean[0]?.type !== 'divider'
-        ? [{ type: 'divider', attrs: {}, delta: [] } as Block, ...clean]
-        : clean
-      const start = yBlocks(doc).length
-      if (asSuggestion) {
-        changeId = newChangeId()
-        doc.transact(() => {
-          toInsert.forEach((b, i) => {
-            trackedInsertBlock(doc, start + i, newBlockId(), '', { author, reason }, {
-              changeId: changeId!,
-              type: b.type,
-              attrs: b.attrs,
-              delta: b.delta,
-            })
-          })
-        })
-      } else {
-        doc.transact(() => {
-          if (onlyBlank) {
-            const frag = yBlocks(doc)
-            if (frag.length === 1) doc.getXmlFragment('content').delete(0, 1)
-          }
-          const baseIndex = yBlocks(doc).length
-          toInsert.forEach((b, i) => {
-            insertBlock(doc, baseIndex + i, newBlockId(), '', b.type, b.attrs, b.delta)
-          })
-        })
-      }
-      insertedCount = toInsert.length
-    })
-    if (!asSuggestion) await collab.snapshot(d.doc.id, 'import', c.get('user').email)
-    return c.json({ ok: true, docId: d.doc.id, changeId, blockCount: insertedCount })
-  })
-  /** One export for GET (no browser renders) and POST (`clientSvgs`: the browser's mermaid SVGs). */
-  const exportDoc = async (c: Context<Env>, doc: DocRow, format: string, view: 'revised' | 'original', clientSvgs?: Record<string, string>, rasters?: Record<string, { png: Uint8Array; width: number; height: number }>) => {
-    const blocks = await collab.withDoc(doc.id, (y) => projectBlocks(y, view))
-    if (format === 'md') return c.text(blocksToMarkdown(blocks))
-    if (format === 'html') {
-      const { svg } = await prepareRenders(blocks, clientSvgs, { png: false, cache: renderCache.forDoc(doc.id) })
-      let dataUris: Map<string, Promise<string | null>> | undefined
-      const embedded = await Promise.all(blocks.map(async (block) => {
-        const key = block.type === 'image' ? 'src'
-          : block.type === 'drawio' ? 'preview'
-            : block.type === 'linkCard' ? 'image'
-              : block.type === 'video' ? 'poster' : null
-        if (!key) return block
-        const src = String(block.attrs[key] ?? '')
-        dataUris ??= new Map()
-        let pending = dataUris.get(src)
-        if (!pending) {
-          pending = readAsset(src).then((asset) => asset && IMAGE_TYPES.has(asset.mime)
-            ? `data:${asset.mime};base64,${Buffer.from(asset.data).toString('base64')}` : null)
-          dataUris.set(src, pending)
-        }
-        const dataUri = await pending
-        return dataUri ? { ...block, attrs: { ...block.attrs, [key]: dataUri } } : block
-      }))
-      return c.html(blocksToHtml(embedded, doc.title, { renders: svg }))
-    }
-    if (format === 'docx') {
-      const { png } = await prepareRenders(blocks, clientSvgs, { png: true, rasters, cache: renderCache.forDoc(doc.id) })
-      const loadAsset = async (src: string) => {
-        const a = await readAsset(src)
-        return a && wordSafeImage(a)
-      }
-      const bytes = await blocksToDocx(blocks, doc.title, { loadAsset, renders: png })
-      return c.body(bytes as unknown as ArrayBuffer, 200, { 'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
-    }
-    if (format === 'json') {
-      // Document package: content plus every version, for backup and moving between installs.
-      const versions = []
-      for (const v of await store.listVersions(doc.id)) versions.push({ ...v, content: JSON.parse((await store.getVersion(v.id))!.content_json) })
-      return c.json({ format: 'stetpad-package', version: 1, title: doc.title, blocks, versions })
-    }
-    return c.json({ error: 'unknown format' }, 400)
-  }
-  const RENDER_LIMIT_BYTES = 10 * 1024 * 1024
-  const MAX_RENDER_SVG_BYTES = 2 * 1024 * 1024
-  api.get('/docs/:id/export', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    return exportDoc(c, d.doc, c.req.query('format') ?? 'md', c.req.query('view') === 'original' ? 'original' : 'revised')
-  })
-  api.post('/docs/:id/export', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    if (Number(c.req.header('content-length') ?? 0) > RENDER_LIMIT_BYTES + 1024 * 1024) return c.json({ error: '内容过大' }, 413)
-    const body = await c.req.json<{ format?: string; view?: string; renders?: unknown; rasters?: unknown }>().catch(() => ({}) as { format?: string; view?: string; renders?: unknown; rasters?: unknown })
-    // At most 200 renders are used; more than 10 MB of SVG is refused.
-    const renders: Record<string, string> = {}
-    let total = 0
-    if (body.renders && typeof body.renders === 'object') {
-      for (const [id, svg] of Object.entries(body.renders as Record<string, unknown>).slice(0, 200)) {
-        if (typeof svg !== 'string') continue
-        total += svg.length
-        if (total > RENDER_LIMIT_BYTES) return c.json({ error: '图表内容过大' }, 413)
-        renders[id] = svg
-      }
-    }
-    const rasters: Record<string, { png: Uint8Array; width: number; height: number }> = {}
-    if (body.rasters && typeof body.rasters === 'object') {
-      for (const [id, v] of Object.entries(body.rasters as Record<string, unknown>).slice(0, 200)) {
-        const r = parseRaster(v)
-        if (!r) continue
-        total += r.png.length
-        if (total > RENDER_LIMIT_BYTES) return c.json({ error: '图表内容过大' }, 413)
-        rasters[id] = r
-      }
-    }
-    return exportDoc(c, d.doc, body.format ?? 'md', body.view === 'original' ? 'original' : 'revised', renders, rasters)
-  })
-  // The mermaid diagrams of a view, so the browser can draw them for an export (it renders them, then POSTs the export).
-  api.get('/docs/:id/export/diagrams', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    const view = c.req.query('view') === 'original' ? 'original' : 'revised'
-    const blocks = await collab.withDoc(d.doc.id, (y) => projectBlocks(y, view))
-    const diagrams = blocks
-      .filter((b) => b.type === 'codeBlock' && b.blockId && String(b.attrs.language ?? '') === 'mermaid')
-      .slice(0, 200)
-      .map((b) => ({ blockId: b.blockId as string, source: diagramSource(b) }))
-    return c.json({ diagrams })
-  })
-  // The browser's SVG of a diagram the editor drew (light theme), so a later GET export can include it. Keyed by document and source.
-  api.put('/docs/:id/renders', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    if (Number(c.req.header('content-length') ?? 0) > MAX_RENDER_SVG_BYTES + 64 * 1024) return c.json({ error: '图表内容过大' }, 413)
-    const body = await c.req.json<{ source?: unknown; svg?: unknown }>().catch(() => ({}) as { source?: unknown; svg?: unknown })
-    if (typeof body.source !== 'string' || !body.source.trim() || body.source.length > 100_000) return c.json({ error: '缺少图表源码' }, 400)
-    const svg = typeof body.svg === 'string' ? sanitizeSvg(body.svg) : null
-    if (!svg) return c.json({ error: '不是有效的 SVG' }, 400)
-    await renderCache.forDoc(d.doc.id).put(body.source, svg)
-    return c.json({ ok: true })
-  })
-
-  // --- document packages: a zip with the document, every version and the files it refers to (see package.ts)
-  const packageCtx: PackageContext = {
-    store,
-    files,
-    collab,
-    kindOf: fileKind,
-    limitOf: (kind) => limitOfKind(kind, maxVideoBytes),
-    sanitize: sanitizeBlocks,
-  }
-  api.get('/docs/:id/package/info', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    return c.json(await packageInfo(packageCtx, d.doc))
-  })
-  api.get('/docs/:id/package', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    const videos = c.req.query('videos') !== '0'
-    const filename = `${d.doc.title || '文档'}.stetpad`
-    return new Response(packageStream(packageCtx, d.doc, videos), {
-      headers: {
-        'content-type': 'application/zip',
-        'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
-        'cache-control': 'no-store',
-      },
-    })
-  })
-  api.post('/import/package', async (c) => {
-    const user = c.get('user')
-    const folderId = c.req.query('folderId') || null
-    const folder = folderId ? await folderFor(c, folderId) : null
-    if (folderId && !folder) return notFound(c)
-    let received: Awaited<ReturnType<typeof receivePackage>>
-    try {
-      received = await receivePackage(c.req.raw.body, PACKAGE_MAX_BYTES)
-    } catch (err) {
-      if (err instanceof TooLargeError) return c.json({ error: '文档包超过 4GB' }, 413)
-      return c.json({ error: '不是有效的文档包' }, 422)
-    }
-    let prepared: Awaited<ReturnType<typeof preparePackage>> | null = null
-    let created = false
-    try {
-      prepared = await preparePackage(packageCtx, received.path)
-      const doc = await store.createDoc(user.id, prepared.title || '导入的文档', prepared.state)
-      created = true
-      for (const a of prepared.assets) await store.addAssetRecord(doc.id, { id: a.id, mime: a.mime, size: a.size, name: a.name, sha256: a.sha256 })
-      for (const v of prepared.versions) await store.addVersion({ documentId: doc.id, ...v })
-      if (folder) await store.setDocFolder(doc.id, folder.folder.id)
-      await collab.snapshot(doc.id, 'import', user.email)
-      // `dropped` lists the package's files that did not come across, so the client can say so.
-      return c.json({ ...(folder ? { ...doc, folder_id: folder.folder.id } : doc), dropped: prepared.dropped })
-    } catch (err) {
-      if (!created) await prepared?.discard()
-      if (err instanceof PackageError) return c.json({ error: err.message }, 422)
-      throw err
-    } finally {
-      await received.remove()
-    }
-  })
-
-  // --- models, settings, usage
-  api.get('/models', async (c) => {
-    const user = c.get('user')
-    const scope = await keysFor(user.id)
-    const models = listModels(scope)
-    const defaultModel = await defaultModelFor(user.id, models)
-    const providers = []
-    for (const p of providerKeyNames()) providers.push({ ...p, hasSavedKey: !!(await store.getSetting(user.id, `key:${p.keyName}`)) })
-    // Keys of custom providers are never returned, only whether one is saved.
-    const customProviders = scope.custom.map((p) => ({ id: p.id, name: p.name, baseURL: p.baseURL, currency: p.currency ?? '', models: p.models, hasKey: !!scope.key(customKeyName(p.id)) }))
-    const userAgents = parseStoredAgents(await store.getSetting(user.id, 'external-agents'))
-    return c.json({
-      models,
-      default: defaultModel ?? null,
-      providers,
-      providerList: describeProviders(scope),
-      customProviders,
-      presets: Object.entries(PRESETS).map(([id, p]) => ({ id, label: p.label })),
-      externalAgents: external.available(userAgents),
-      externalAgentsAll: external.all(userAgents),
-      // Saved keys are encrypted at rest only with a working OS keychain.
-      keysEncrypted: !!config.secrets && (config.secrets.secure?.() ?? true),
-    })
-  })
-  // The model roles: what each job can use, the saved choice ('' = automatic) and what it resolves to now.
-  api.get('/model-roles', async (c) => {
-    const uid = c.get('user').id
-    const scope = await keysFor(uid)
-    const saved = await savedRoles(uid)
-    const roles = []
-    for (const { key, label } of ROLES) {
-      const state = await roleState(key, scope, saved, imageFetch)
-      roles.push({ key, label, value: saved[key] ?? '', effective: state.effective, options: state.options })
-    }
-    return c.json({ roles })
-  })
-  api.get('/settings', async (c) => {
-    const uid = c.get('user').id
-    // imageModel: the user's explicit choice; '' means automatic.
-    return c.json({ preferences: (await store.getSetting(uid, 'preferences')) ?? '', imageModel: (await store.getSetting(uid, 'imageModel')) ?? '' })
-  })
-  api.put('/settings', async (c) => {
-    const body = await c.req.json<{ preferences?: string; model?: string; imageModel?: string; keys?: Record<string, string>; customProviders?: unknown; externalAgents?: unknown; disabledProviders?: unknown; disabledModels?: unknown; extraModels?: unknown; modelPrices?: unknown; modelCaps?: unknown; roles?: unknown }>().catch(() => null)
-    if (!body || typeof body !== 'object') return c.json({ error: 'bad request' }, 400)
-    const uid = c.get('user').id
-    // Validate everything before writing anything.
-    let custom: CustomProviderInput[] | null = null
-    if (body.customProviders !== undefined) {
-      try {
-        custom = parseCustomProviders(body.customProviders)
-      } catch (err) {
-        return c.json({ error: err instanceof Error ? err.message : '自定义提供商的格式不正确' }, 400)
-      }
-    }
-    // Provider switches, added models and prices are validated before anything is written.
-    const parsedLists: [string, unknown][] = []
-    try {
-      if (body.disabledProviders !== undefined) parsedLists.push(['disabled-providers', parseIdList(body.disabledProviders, '停用的提供商')])
-      if (body.disabledModels !== undefined) parsedLists.push(['disabled-models', parseIdList(body.disabledModels, '停用的模型')])
-      if (body.extraModels !== undefined) parsedLists.push(['extra-models', parseExtraModels(body.extraModels)])
-      if (body.modelPrices !== undefined) parsedLists.push(['model-prices', parsePrices(body.modelPrices)])
-      if (body.modelCaps !== undefined) parsedLists.push(['model-caps', parseModelCaps(body.modelCaps)])
-    } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : '设置的格式不正确' }, 400)
-    }
-    let agentList: AgentDef[] | null = null
-    if (body.externalAgents !== undefined) {
-      try {
-        agentList = parseAgentDefs(body.externalAgents)
-      } catch (err) {
-        return c.json({ error: err instanceof Error ? err.message : '外部 Agent 的格式不正确' }, 400)
-      }
-    }
-    // Role choices are checked against the options the settings will give once this save is applied.
-    const current = await keysFor(uid)
-    const pending = new Map(parsedLists)
-    const allowed = new Set(providerKeyNames().map((p) => p.keyName))
-    const keyOverrides = new Map<string, string>()
-    for (const [k, v] of Object.entries(body.keys ?? {})) if (allowed.has(k) && typeof v === 'string') keyOverrides.set(k, v.trim())
-    for (const p of custom ?? []) if (p.apiKey?.trim()) keyOverrides.set(customKeyName(p.id), p.apiKey.trim())
-    const candidate: ModelScope = {
-      ...current,
-      key: (name) => keyOverrides.get(name) ?? current.key(name),
-      custom: custom ?? current.custom,
-      caps: pending.has('model-caps') ? (pending.get('model-caps') as ModelScope['caps']) : current.caps,
-      disabledProviders: pending.has('disabled-providers') ? new Set(pending.get('disabled-providers') as string[]) : current.disabledProviders,
-      disabledModels: pending.has('disabled-models') ? new Set(pending.get('disabled-models') as string[]) : current.disabledModels,
-      extra: pending.has('extra-models') ? (pending.get('extra-models') as ModelScope['extra']) : current.extra,
-      prices: pending.has('model-prices') ? (pending.get('model-prices') as ModelScope['prices']) : current.prices,
-    }
-    const roleWrites: [Role, string][] = []
-    if (body.roles !== undefined) {
-      if (!body.roles || typeof body.roles !== 'object' || Array.isArray(body.roles)) return c.json({ error: '模型角色的格式不正确' }, 400)
-      for (const [name, value] of Object.entries(body.roles as Record<string, unknown>)) {
-        const role = SETTABLE_ROLES.find((r) => r === name)
-        if (!role) return c.json({ error: `不能设置的模型角色「${name}」` }, 400)
-        if (typeof value !== 'string') return c.json({ error: '模型角色的格式不正确' }, 400)
-        const id = value.trim()
-        if (id && !(await roleOptions(role, candidate, imageFetch)).some((o) => o.id === id)) {
-          return c.json({ error: `「${id}」不能作为${roleLabel(role)}，请选择列表中的模型` }, 400)
-        }
-        roleWrites.push([role, id])
-      }
-    }
-    for (const [key, value] of parsedLists) await store.setSetting(uid, key, JSON.stringify(value))
-    if (typeof body.preferences === 'string') await store.setSetting(uid, 'preferences', body.preferences)
-    if (typeof body.model === 'string') await store.setSetting(uid, 'model', body.model)
-    // An empty value clears the choice; the default then falls back to the first available model.
-    if (typeof body.imageModel === 'string') await store.setSetting(uid, 'imageModel', body.imageModel.trim().slice(0, 200))
-    // An empty role value means automatic.
-    for (const [role, id] of roleWrites) await store.setSetting(uid, roleSetting(role), id)
-    for (const [k, v] of Object.entries(body.keys ?? {})) {
-      // Keys are write-only: they can be replaced or cleared, never read back.
-      if (allowed.has(k) && typeof v === 'string') await store.setSetting(uid, `key:${k}`, seal(v.trim()))
-    }
-    if (custom) {
-      // The list is complete: providers left out lose their models and their key.
-      const previous = parseStoredProviders(await store.getSetting(uid, 'custom-providers'))
-      const kept = new Set(custom.map((p) => p.id))
-      for (const p of custom) {
-        // A missing or blank key keeps the one already saved.
-        const key = p.apiKey?.trim()
-        if (key) await store.setSetting(uid, `key:${customKeyName(p.id)}`, seal(key))
-      }
-      for (const old of previous) {
-        if (!kept.has(old.id)) await store.setSetting(uid, `key:${customKeyName(old.id)}`, '')
-      }
-      await store.setSetting(uid, 'custom-providers', JSON.stringify(custom.map(({ id, name, baseURL, currency, preset, models }) => ({ id, name, baseURL, ...(currency ? { currency } : {}), ...(preset ? { preset } : {}), models }))))
-    }
-    if (agentList) {
-      // The list is complete: agents left out are removed.
-      await store.setSetting(uid, 'external-agents', JSON.stringify(agentList))
-    }
-    return c.json({ ok: true })
-  })
-  api.get('/usage', async (c) => {
-    const uid = c.get('user').id
-    const scope = await keysFor(uid)
-    // Cost is estimated from the prices the user set on custom models; other models have none.
-    const days = (await store.usage(uid)).map((d) => {
-      const price = modelPrice(d.model, scope)
-      return { ...d, cost: price ? (d.input_tokens * price.input + d.output_tokens * price.output) / 1e6 : null, currency: price?.currency ?? null }
-    })
-    const totals: Record<string, number> = {}
-    for (const d of days) if (d.cost !== null && d.currency) totals[d.currency] = (totals[d.currency] ?? 0) + d.cost
-    return c.json({ days, totals, today: await store.tokensToday(uid) })
-  })
-
-  // Ready-made provider presets for the "add provider" picker (no secrets).
-  api.get('/providers/catalog', (c) => c.json({ catalog: catalogFor() }))
-
-  // Resolves the endpoint and key of a provider: a built-in one by name, or a custom one by id.
-  // A draft (unsaved) endpoint and key may be passed so the settings form can test before saving.
-  const providerTarget = async (
-    uid: string,
-    body: { provider?: string; baseURL?: string; apiKey?: string },
-  ): Promise<{ baseURL: string; key: string; auth: 'bearer' | 'anthropic' | 'google' } | { error: string }> => {
-    const scope = await keysFor(uid)
-    const name = body.provider ?? ''
-    let baseURL = ''
-    let key = body.apiKey?.trim() ?? ''
-    let auth: 'bearer' | 'anthropic' | 'google' = 'bearer'
-    if (name.startsWith('custom-')) {
-      const saved = scope.custom.find((p) => `custom-${p.id}` === name)
-      baseURL = (body.baseURL?.trim() || saved?.baseURL) ?? ''
-      if (!key) key = customKey(name.slice('custom-'.length), scope) ?? ''
-    } else if (name === '') {
-      baseURL = body.baseURL?.trim() ?? ''
-    } else {
-      const ep = BUILTIN_ENDPOINTS[name]
-      if (!ep) return { error: '这个提供商不支持查询' }
-      baseURL = ep.baseURL
-      auth = ep.auth
-      if (!key) key = builtinKey(name, scope) ?? ''
-    }
-    let url: URL
-    try {
-      url = new URL(baseURL)
-    } catch {
-      return { error: '请先填写有效的端点地址' }
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return { error: '端点必须是 http(s) 地址' }
-    return { baseURL: url.href.replace(/\/+$/, ''), key, auth }
-  }
-  api.post('/providers/models', async (c) => {
-    const body = await c.req.json<{ provider?: string; baseURL?: string; apiKey?: string }>().catch(() => ({}))
-    const target = await providerTarget(c.get('user').id, body)
-    if ('error' in target) return c.json({ error: target.error }, 400)
-    try {
-      return c.json({ models: await discoverModels(target.baseURL, target.auth, target.key) })
-    } catch (err) {
-      return c.json({ error: `获取模型列表失败：${err instanceof Error ? err.message : '未知错误'}` }, 502)
-    }
-  })
-  // Sends a tiny request through the saved configuration, so a wrong key or endpoint shows up before a real run.
-  api.post('/providers/test', async (c) => {
-    const body = await c.req.json<{ modelId?: string }>().catch(() => ({}) as { modelId?: string })
-    if (typeof body.modelId !== 'string' || !body.modelId) return c.json({ error: '请先选择一个模型' }, 400)
-    const scope = await keysFor(c.get('user').id)
-    const started = Date.now()
-    try {
-      await generateText({ model: resolveModel(body.modelId, scope), prompt: 'Reply with the single word: ok', maxOutputTokens: 16, abortSignal: AbortSignal.timeout(30_000) })
-      return c.json({ ok: true, ms: Date.now() - started })
-    } catch (err) {
-      return c.json({ ok: false, ms: Date.now() - started, error: err instanceof Error ? err.message.slice(0, 300) : '请求失败' })
-    }
-  })
-  api.post('/providers/balance', async (c) => {
-    const body = await c.req.json<{ provider?: string; baseURL?: string; apiKey?: string }>().catch(() => ({}))
-    const target = await providerTarget(c.get('user').id, body)
-    if ('error' in target) return c.json({ error: target.error }, 400)
-    try {
-      return c.json(await fetchBalance(target.baseURL, target.key))
-    } catch (err) {
-      return c.json({ error: `查询余额失败：${err instanceof Error ? err.message : '未知错误'}` }, 502)
-    }
-  })
+  registerVersionRoutes(api, routeDeps)
+  registerTransferRoutes(api, routeDeps)
+  registerModelRoutes(api, routeDeps)
 
   // --- agent runs
   api.get('/docs/:id/runs', async (c) => {

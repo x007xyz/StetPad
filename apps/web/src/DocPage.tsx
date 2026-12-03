@@ -21,21 +21,22 @@ import { useMedia } from './lib/useMedia'
 import { clampPanelWidth, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH } from './lib/panelWidth'
 import { usePanelResize } from './lib/usePanelResize'
 import { useTimedFlag } from './lib/useTimedFlag'
+import { useBlockInserts } from './editor/useBlockInserts'
 import { isImeComposing } from './lib/keyboard'
 import { cn } from './lib/utils'
 import { SidebarToggle, useWorkspaceOptional } from './Shell'
 import { addFootnote, FootnoteList, FootnotePopover, scrollToFootnote, type FootnoteOptions } from './editor/footnotes'
 import { moveBlock, SLASH_ITEMS } from './editor/schema'
 import { BlockMenu, type MenuAction, type MenuSection } from './editor/BlockMenu'
-import { AiDiagramDialog, type AiDiagramInitial, type DialogKind } from './editor/AiDiagramDialog'
+import { AiDiagramDialog, type AiDiagramInitial } from './editor/AiDiagramDialog'
 import { DrawioEditor } from './editor/DrawioEditor'
-import { commitDrawio, DRAWIO_EDIT_EVENT, findTopBlock } from './editor/drawio'
+import { DRAWIO_EDIT_EVENT, findTopBlock } from './editor/drawio'
 import { AiImageDialog } from './editor/AiImageDialog'
-import { VideoEmbedDialog, type VideoEmbed } from './editor/VideoEmbedDialog'
+import { VideoEmbedDialog } from './editor/VideoEmbedDialog'
 import { LinkCardDialog } from './editor/LinkCardDialog'
-import { unfurlLink, type LinkCardAttrs } from './editor/linkcard'
+import { unfurlLink } from './editor/linkcard'
 import { AI_DIAGRAM_EVENT, AI_DIAGRAM_NEW_EVENT, rasterizeSvg, renderMermaid, type AiDiagramNewRequest, type AiDiagramRequest, type Raster } from './editor/diagram'
-import { attachmentFiles, describeInBackground, FILE_ACCEPT, IMAGE_ACCEPT, IMAGE_ACTION_EVENT, VIDEO_ACCEPT, imageFiles, insertAttachment, insertImageAfter, insertImageFiles, insertVideoFile, posAfterBlock, replaceImageSrc, uploadFile, videoFiles, type ImageAction } from './editor/media'
+import { attachmentFiles, describeInBackground, FILE_ACCEPT, IMAGE_ACCEPT, IMAGE_ACTION_EVENT, VIDEO_ACCEPT, imageFiles, insertAttachment, insertImageFiles, insertVideoFile, posAfterBlock, uploadFile, videoFiles, type ImageAction } from './editor/media'
 import { AiImageEditDialog } from './editor/AiImageEditDialog'
 import { ImageEditDialog } from './editor/ImageEditDialog'
 import { anchorBetween } from './editor/tracked'
@@ -101,7 +102,6 @@ export function DocPage({ id }: { id: string }) {
   const [imageGenOpen, setImageGenOpen] = useState(false)
   // The image whose crop or AI edit dialog is open.
   const [imageEdit, setImageEdit] = useState<{ blockId: string; src: string; action: ImageAction } | null>(null)
-  const imageGenAt = useRef<{ pos: number; doc: PMNode } | null>(null)
   const providerRef = useRef<HocuspocusProvider | null>(null)
   const [changes, setChanges] = useState<PendingChange[]>([])
   const [decided, setDecided] = useState<DecidedChange[]>([])
@@ -118,7 +118,6 @@ export function DocPage({ id }: { id: string }) {
   const attachInput = useRef<HTMLInputElement>(null)
   const attachAt = useRef<InsertAt | null>(null)
   const [linkOpen, setLinkOpen] = useState(false)
-  const linkAt = useRef<{ pos: number; doc: PMNode } | null>(null)
   // The paste prompt: a web address pasted alone into an empty line can become a link card.
   const [linkPrompt, setLinkPrompt] = useState<{ blockId: string; url: string; x: number; y: number; busy: boolean; error: string } | null>(null)
   const offerLinkRef = useRef<(blockId: string, url: string) => void>(() => undefined)
@@ -128,7 +127,6 @@ export function DocPage({ id }: { id: string }) {
   const uploadRun = useRef<{ ctrl: AbortController | null; index: number; total: number; lastBlockId: string | null } | null>(null)
   const [upload, setUpload] = useState<{ name: string; fraction: number; index: number; total: number; kind: UploadKind } | null>(null)
   const [embedOpen, setEmbedOpen] = useState(false)
-  const embedAt = useRef<{ pos: number; doc: PMNode } | null>(null)
   const [tick, setTick] = useState(0) // bumps when the document changes
   const [versionsKey, setVersionsKey] = useState(0)
   const [bubble, setBubble] = useState<(Floating & { custom: boolean; commenting?: boolean; ai?: boolean; footnote?: boolean }) | null>(null)
@@ -155,6 +153,8 @@ export function DocPage({ id }: { id: string }) {
   }
   const mount = useRef<HTMLDivElement>(null)
   const editorRef = useRef<Editor | null>(null)
+  const { imageGenAt, linkAt, embedAt, insertDiagram, insertDiagramAfter, saveDrawio, insertAiImage, insertVideoEmbed, swapImage, addImageAfter, insertLinkCard } =
+    useBlockInserts(id, editorRef, workspace)
   const trackingRef = useRef(false)
   trackingRef.current = tracking
   const slashRef = useRef(slash)
@@ -827,83 +827,6 @@ export function DocPage({ id }: { id: string }) {
     void workspace?.reload()
   }
 
-  /** Inserts a generated diagram at the cursor, or replaces the source of the block in fix mode. */
-  const insertDiagram = useCallback((kind: DialogKind, source: string, blockId?: string): void => {
-    const ed = editorRef.current
-    if (!ed) return
-    if (kind === 'drawio') {
-      // The preview is drawn by the block's node view once it is in the document.
-      ed.chain().focus().insertContent([{ type: 'drawio', attrs: { xml: source } }, { type: 'paragraph' }]).run()
-      return
-    }
-    const { doc, schema } = ed.state
-    let at = -1
-    if (blockId) doc.forEach((child, offset) => {
-      if (at < 0 && child.type.name === 'codeBlock' && child.attrs.blockId === blockId) at = offset
-    })
-    if (at >= 0) {
-      const block = doc.nodeAt(at)!
-      // Same size, so the content positions below stay valid after the attribute change.
-      let tr = ed.state.tr.setNodeMarkup(at, undefined, { ...block.attrs, language: kind })
-      const from = at + 1
-      const to = at + block.nodeSize - 1
-      tr = source ? tr.replaceWith(from, to, schema.text(source)) : tr.delete(from, to)
-      ed.view.dispatch(tr.scrollIntoView())
-      return
-    }
-    ed.chain().focus().insertContent([
-      { type: 'codeBlock', attrs: { language: kind }, content: source ? [{ type: 'text', text: source }] : undefined },
-      { type: 'paragraph' },
-    ]).run()
-  }, [])
-
-  /** Inserts a generated diagram as a new block right after the block with `blockId`. Falls back to the cursor. */
-  const insertDiagramAfter = useCallback((blockId: string, kind: DialogKind, source: string): void => {
-    const ed = editorRef.current
-    if (!ed || !ed.isEditable) return
-    const found = findTopBlock(ed.state.doc, blockId)
-    if (!found) {
-      insertDiagram(kind, source)
-      return
-    }
-    const at = found.pos + found.node.nodeSize
-    const node = kind === 'drawio'
-      ? { type: 'drawio', attrs: { xml: source } }
-      : { type: 'codeBlock', attrs: { language: kind }, content: source ? [{ type: 'text', text: source }] : undefined }
-    ed.chain().insertContentAt(at, node).run()
-  }, [insertDiagram])
-
-  /** Saves the draw.io XML and its preview into the block, in one transaction. */
-  const saveDrawio = useCallback((blockId: string, xml: string, preview: string): void => {
-    const ed = editorRef.current
-    if (!ed || !ed.isEditable) return
-    if (!commitDrawio(ed, blockId, xml, preview)) workspace?.notify('找不到这个图，修改未保存到文档', { error: true })
-  }, [])
-
-  /** Inserts at the point the slash command left; if the document changed meanwhile, at the current selection. */
-  const insertAiImage = useCallback((img: { url: string; alt: string }): void => {
-    const ed = editorRef.current
-    if (!ed) return
-    const saved = imageGenAt.current
-    imageGenAt.current = null
-    const chain = ed.chain().focus()
-    if (saved && ed.state.doc.eq(saved.doc)) chain.setTextSelection(saved.pos)
-    chain.insertContent([{ type: 'image', attrs: { src: img.url, alt: img.alt } }, { type: 'paragraph' }]).run()
-    // The alt is the prompt the image was made from; a model's description replaces it if it is still unchanged.
-    describeInBackground(ed, id, img.url, img.alt)
-  }, [])
-
-  /** Like insertAiImage: at the slash command's line if the document has not changed since. */
-  const insertVideoEmbed = useCallback((v: VideoEmbed): void => {
-    const ed = editorRef.current
-    if (!ed) return
-    const saved = embedAt.current
-    embedAt.current = null
-    const chain = ed.chain().focus()
-    if (saved && ed.state.doc.eq(saved.doc)) chain.setTextSelection(saved.pos)
-    chain.insertContent([{ type: 'video', attrs: { src: v.src, kind: 'embed', title: v.title } }, { type: 'paragraph' }]).run()
-  }, [])
-
   // The crop and AI edit buttons of an image open their dialog for it.
   useEffect(() => {
     const onAction = (e: Event): void => {
@@ -912,32 +835,6 @@ export function DocPage({ id }: { id: string }) {
     }
     window.addEventListener(IMAGE_ACTION_EVENT, onAction)
     return () => window.removeEventListener(IMAGE_ACTION_EVENT, onAction)
-  }, [])
-
-  /** Swaps the file of an image block. The alt, caption and width stay. */
-  const swapImage = useCallback((blockId: string, url: string): void => {
-    const ed = editorRef.current
-    if (!ed || !ed.isEditable) return
-    if (!replaceImageSrc(ed, blockId, url)) workspace?.notify('找不到这张图片，修改未保存到文档', { error: true })
-  }, [])
-
-  /** Adds the edited picture as a new image after the original, and describes it in the background. */
-  const addImageAfter = useCallback((blockId: string, url: string, alt: string): void => {
-    const ed = editorRef.current
-    if (!ed || !ed.isEditable) return
-    if (!insertImageAfter(ed, blockId, url, alt)) workspace?.notify('找不到这张图片，未能插入', { error: true })
-    else describeInBackground(ed, id, url, alt)
-  }, [id])
-
-  /** The URL dialog's card goes at the slash command's line, as the video embed does. */
-  const insertLinkCard = useCallback((card: LinkCardAttrs): void => {
-    const ed = editorRef.current
-    if (!ed) return
-    const saved = linkAt.current
-    linkAt.current = null
-    const chain = ed.chain().focus()
-    if (saved && ed.state.doc.eq(saved.doc)) chain.setTextSelection(saved.pos)
-    chain.insertContent([{ type: 'linkCard', attrs: { ...card } }, { type: 'paragraph' }]).run()
   }, [])
 
   /** Shows the link prompt after a paste, if the line still holds exactly that address. */

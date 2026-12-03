@@ -326,7 +326,7 @@ function extractMathTex(el: any): { tex: string; display: boolean } | null {
     // source it falls back to the rendered text, which is not TeX (a fraction a/b reads "ab").
     const dataLatex = el.getAttribute?.('data-latex')
     const textOnly = dataLatex && el.children?.length && collapse(dataLatex) === collapse(el.textContent)
-    const latex = textOnly ? null : dataLatex
+    const latex = textOnly ? null : dataLatex || null
     const tex = collapseTex(ann?.textContent ?? latex ?? el.getAttribute?.('alttext') ?? '')
     return tex ? { tex, display: el.getAttribute?.('display') === 'block' } : null
   }

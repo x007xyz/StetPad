@@ -323,9 +323,10 @@ function extractMathTex(el: any): { tex: string; display: boolean } | null {
   if (tag === 'MATH') {
     const ann = el.querySelector?.('annotation[encoding="application/x-tex"]') ?? el.querySelector?.('annotation')
     // Defuddle rewrites formulas to bare MathML with the source in data-latex. For MathML without TeX
-    // source it falls back to the text content, which is not TeX (a fraction a/b reads "ab").
+    // source it falls back to the rendered text, which is not TeX (a fraction a/b reads "ab").
     const dataLatex = el.getAttribute?.('data-latex')
-    const latex = dataLatex && collapse(dataLatex) !== collapse(el.textContent) ? dataLatex : null
+    const textOnly = dataLatex && el.children?.length && collapse(dataLatex) === collapse(el.textContent)
+    const latex = textOnly ? null : dataLatex
     const tex = collapseTex(ann?.textContent ?? latex ?? el.getAttribute?.('alttext') ?? '')
     return tex ? { tex, display: el.getAttribute?.('display') === 'block' } : null
   }

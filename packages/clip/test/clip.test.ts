@@ -161,6 +161,9 @@ describe('@stetpad/clip domToBlocks', () => {
     expect(parse('<p><math data-latex="ab"><mfrac><mi>a</mi><mi>b</mi></mfrac></math></p>')).toEqual([
       { type: 'paragraph', attrs: {}, delta: [{ insert: 'ab' }] },
     ])
+    expect(parse('<math display="block" data-latex="\\frac{a}{b}">\\frac{a}{b}</math>')).toEqual([
+      { type: 'codeBlock', attrs: { language: 'math' }, delta: [{ insert: '\\frac{a}{b}' }] },
+    ])
   })
 
   it('converts callouts and strips hidden prompt-injection elements', () => {

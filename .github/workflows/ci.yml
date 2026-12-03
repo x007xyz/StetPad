@@ -93,6 +93,13 @@ jobs:
           #   macOS:   CSC_LINK + CSC_KEY_PASSWORD (without them the app is signed ad hoc)
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          # electron-builder skips signing in pull requests; sign anyway so the release signing path is tested.
+          # Fork pull requests get no secrets, so they are signed ad hoc.
+          CSC_FOR_PULL_REQUEST: true
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: codesign --verify --deep --strict --verbose=2 release/mac*/Stetpad.app
       - name: Smoke test the packaged app
         if: runner.os != 'Linux'
         working-directory: desktop

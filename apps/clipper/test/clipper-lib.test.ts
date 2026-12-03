@@ -1,5 +1,6 @@
 import { parseHTML } from 'linkedom'
 import { describe, expect, it } from 'vitest'
+import { parseArticle } from '../src/lib/article'
 import { prepareDocumentForDefuddle } from '../src/lib/dom-prep'
 import { detectBrowserName, parseConnectionCode, sha256Base64Url, toBase64Url } from '../src/lib/pkce'
 
@@ -71,5 +72,18 @@ describe('prepareDocumentForDefuddle', () => {
     // Original DOM untouched
     expect(document.querySelector('a')!.getAttribute('href')).toBe('/docs/guide')
     expect(document.body.textContent).toContain('PROMPT INJECTION')
+  })
+})
+
+describe('parseArticle', () => {
+  it('keeps the inline cover image that matches og:image', () => {
+    const para = '<p>' + 'A paragraph of article text that is long enough to count as content. '.repeat(6) + '</p>'
+    const { document } = parseHTML(
+      '<!doctype html><html><head><meta property="og:image" content="https://example.com/cover.jpg"></head><body>' +
+        `<article><h1>Title</h1><img src="https://example.com/cover.jpg" alt="Cover" width="800" height="400">${para}${para}${para}</article>` +
+        '</body></html>',
+    )
+    const parsed = parseArticle(document as unknown as Document, 'https://example.com/post')
+    expect(parsed.content).toContain('https://example.com/cover.jpg')
   })
 })

@@ -360,7 +360,7 @@ export class Store {
    * Live documents the user can read whose title or text contains `q` (case-insensitive substring).
    * Title matches first, then most recently updated. At most 30.
    */
-  async searchDocs(userId: string, q: string, kind: 'doc' | 'clip' = 'doc'): Promise<SearchHit[]> {
+  async searchDocs(userId: string, q: string, kind: 'doc' | 'clip' = 'doc', limit = 30): Promise<SearchHit[]> {
     const query = foldSearchText(q)
     if (!query) return []
     type Row = DocRow & { text_content: string | null; title_match: number }
@@ -372,14 +372,14 @@ export class Store {
       ) and deleted_at is null and kind = ? and ${Store.SCOPE}
       -- The index can match characters it does not tell apart (U+FFFD..U+FFFF), so hits are checked against the text.
       and (instr(search_fold(title), ?) > 0 or instr(search_fold(text_content), ?) > 0)
-      order by title_match desc, updated_at desc limit 30`,
+      order by title_match desc, updated_at desc limit ${Math.max(1, Math.floor(limit))}`,
       [query, `"${query.replaceAll('"', '""')}"`, kind, userId, query, query],
     ) : await this.sql.all<Row>(
       `select * from (
         select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
         from documents where deleted_at is null and kind = ? and ${Store.SCOPE}
       ) where title_match or instr(search_fold(text_content), ?) > 0
-      order by title_match desc, updated_at desc limit 30`,
+      order by title_match desc, updated_at desc limit ${Math.max(1, Math.floor(limit))}`,
       [query, kind, userId, query],
     )
     return rows.map((row) => ({
@@ -484,14 +484,14 @@ export class Store {
     return rows.sort((a, b) => at.get(a.id)! - at.get(b.id)!)
   }
   /** Clips whose summary, note or tags contain `q` (case-insensitive). Titles and bodies go through searchDocs. */
-  async clipsMatchingMeta(userId: string, q: string): Promise<string[]> {
+  async clipsMatchingMeta(userId: string, q: string, limit = 30): Promise<string[]> {
     const query = foldSearchText(q)
     if (!query) return []
     return (await this.sql.all<{ doc_id: string }>(
       `select m.doc_id from clip_meta m join documents d on d.id = m.doc_id where m.user_id = ? and d.deleted_at is null and (
         instr(search_fold(m.summary), ?) > 0 or instr(search_fold(m.note), ?) > 0
         or exists (select 1 from clip_tags ct join tags t on t.id = ct.tag_id where ct.doc_id = m.doc_id and instr(search_fold(t.name), ?) > 0))
-      order by m.clipped_at desc limit 30`, [userId, query, query, query])).map((r) => r.doc_id)
+      order by m.clipped_at desc limit ?`, [userId, query, query, query, Math.max(1, Math.floor(limit))])).map((r) => r.doc_id)
   }
   async clipCounts(userId: string): Promise<Record<ClipStatus, number>> {
     const rows = await this.sql.all<{ status: ClipStatus; n: number }>(

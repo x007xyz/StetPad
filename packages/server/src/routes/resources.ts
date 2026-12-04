@@ -102,7 +102,8 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
     if (status !== 'all' && !STATUSES.includes(status as ClipStatus)) return c.json({ error: '状态不正确' }, 400)
     const q = (c.req.query('q') ?? '').trim()
     let ids: string[] | undefined
-    if (q) ids = [...new Set([...(await store.searchDocs(userId, q, 'clip')).map((h) => h.id), ...(await store.clipsMatchingMeta(userId, q))])]
+    // Filters apply after the search, so the search must not stop at a few matches.
+    if (q) ids = [...new Set([...(await store.searchDocs(userId, q, 'clip', 1000)).map((h) => h.id), ...(await store.clipsMatchingMeta(userId, q, 1000))])]
     const clips = await store.listClips(userId, {
       status: status as ClipStatus | 'all', topicId: c.req.query('topic') || undefined, tag: c.req.query('tag') || undefined, ids,
     })

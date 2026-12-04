@@ -139,3 +139,34 @@ it.each(['http', 'network', 'success'] as const)('handles a folder rename in the
     expect(workspace.reload).not.toHaveBeenCalled()
   }
 })
+
+it('references a document of the folder with @', async () => {
+  HTMLElement.prototype.scrollIntoView = vi.fn()
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    if (url.endsWith('/models')) return Promise.resolve(Response.json({ models: [{ id: 'test', label: 'Test', verified: true }], default: 'test' }))
+    if (url === '/api/folders/a') return Promise.resolve(Response.json(folder('a')))
+    if (url.endsWith('/runs') && init?.method === 'POST') return Promise.resolve(Response.json({ runId: 'run' }))
+    if (url.endsWith('/events')) return new Promise<Response>(() => {})
+    return Promise.resolve(Response.json({ runs: [], active: null }))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  await act(async () => root.render(<FolderPage id="a" />))
+  const area = container.querySelector('textarea')!
+  const type = async (value: string) => act(async () => {
+    area.focus()
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, value)
+    area.setSelectionRange(value.length, value.length)
+    area.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await type('Tighten @a')
+  const option = container.querySelector<HTMLButtonElement>('[role="option"]')!
+  expect(option.textContent).toContain('a document')
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  expect(container.querySelector('[role="listbox"]')).toBeNull()
+  expect(area.value).toBe('Tighten ')
+  expect(container.querySelector('.ref-chips')!.textContent).toContain('a document')
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  const post = fetchMock.mock.calls.find(([url, init]) => url.endsWith('/runs') && init?.method === 'POST')!
+  expect(JSON.parse(String(post[1]!.body)).context).toEqual([expect.objectContaining({ kind: 'doc', docId: 'a', label: 'a document' })])
+  expect(container.querySelector('.ref-chips')).toBeNull()
+})

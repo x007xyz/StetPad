@@ -814,7 +814,11 @@ export function DocPage({ id }: { id: string }) {
 
   const rename = async (input: HTMLInputElement): Promise<void> => {
     const title = input.value.trim() ? input.value : t('未命名文档')
-    if (!meta || title === meta.title) return
+    if (!meta) return
+    if (title === meta.title) {
+      input.value = meta.title
+      return
+    }
     try {
       await api(`/docs/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) })
     } catch {

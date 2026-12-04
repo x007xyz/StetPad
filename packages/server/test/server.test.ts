@@ -3,8 +3,10 @@ import { HocuspocusProvider } from '@hocuspocus/provider'
 import { Document, ImageRun, Packer, Paragraph } from 'docx'
 import { strToU8, zipSync } from 'fflate'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { startServer, type RunningServer } from '../src'
@@ -62,7 +64,7 @@ describe('server', () => {
     dir = mkdtempSync(join(tmpdir(), 'aiw-'))
     server = await startServer({
       dataDir: dir, port: 0,
-      mcpCommand: { command: process.execPath, args: ['--import', 'tsx', join(__dirname, '../src/mcp.ts')] },
+      mcpCommand: { command: process.execPath, args: ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href, join(__dirname, '../src/mcp.ts')] },
     })
     base = `http://127.0.0.1:${server.port}`
     token = server.token

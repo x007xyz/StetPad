@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -152,5 +152,13 @@ describe('one-click ACP adapters', () => {
     expect(findAgent('claude', env)).toBeNull()
     chmodSync(join(bin, 'claude'), 0o755)
     expect(findAgent('claude', env)).toEqual({ path: join(bin, 'claude'), version: '2.1.336' })
+  })
+
+  it('also looks where the Windows installers put the agent, which an open app’s PATH lacks', () => {
+    const appdata = tmp()
+    mkdirSync(join(appdata, 'npm'))
+    writeFileSync(join(appdata, 'npm', 'codex.cmd'), '')
+    expect(findAgent('codex', { PATH: tmp(), APPDATA: appdata }, 'win32')?.path).toBe(join(appdata, 'npm', 'codex.cmd'))
+    expect(findAgent('codex', { PATH: tmp(), APPDATA: appdata }, 'linux')).toBeNull()
   })
 })

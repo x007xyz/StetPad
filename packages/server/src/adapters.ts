@@ -161,10 +161,19 @@ export function programVersion(path: string, platform: string = process.platform
   return version
 }
 
+/**
+ * Where the installers in `install` put the agent on Windows. A running app keeps the PATH
+ * it started with, so it would not see a directory the installer has just added.
+ */
+function windowsInstallDirs(env: NodeJS.ProcessEnv): string[] {
+  return [env.USERPROFILE && join(env.USERPROFILE, '.local', 'bin'), env.APPDATA && join(env.APPDATA, 'npm')].filter((d): d is string => !!d)
+}
+
 /** The user's installed agent for an adapter, from PATH. */
 export function findAgent(id: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): AgentProgram | null {
   const spec = ADAPTERS[id]
   if (!spec) return null
+  if (platform === 'win32') env = { ...env, PATH: [env.PATH ?? env.Path ?? '', ...windowsInstallDirs(env)].filter(Boolean).join(';') }
   let path = findOnPath(spec.agent.command, env, platform)
   // The Claude SDK spawns its CLI without a shell, so on Windows it needs the .exe behind npm's shim.
   if (path && id === 'claude' && platform === 'win32' && !/\.exe$/i.test(path)) {

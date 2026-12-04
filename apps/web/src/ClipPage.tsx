@@ -111,12 +111,12 @@ export function ClipPage({ id }: { id: string }) {
             <Select size="sm" aria-label="主题" value={clip.topic_id ?? ''} onValueChange={(v) => void patch({ topicId: v || null })}
               options={[{ value: '', label: '无主题' }, ...topics.map((t) => ({ value: t.id, label: t.name, translateLabel: false }))]} />
             <span className="muted">标签</span>
-            <input key={clip.tags.join(',')} aria-label="标签" placeholder="用逗号分隔" translate="no" className="rounded border border-border bg-background px-2 py-1 text-sm outline-none focus:border-ring"
+            <input key={`tags:${clip.tags.join(',')}`} aria-label="标签" placeholder="用逗号分隔" translate="no" className="rounded border border-border bg-background px-2 py-1 text-sm outline-none focus:border-ring"
               defaultValue={clip.tags.join(', ')}
               onBlur={(e) => { const tags = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean); if (tags.join(',') !== clip.tags.join(',')) void patch({ tags }) }} />
             {clip.summary && <><span className="muted">简介</span><p translate="no" className="m-0">{clip.summary}</p></>}
             <span className="muted">备注</span>
-            <textarea key={clip.note} aria-label="备注" rows={2} translate="no" className="rounded border border-border bg-background px-2 py-1 text-sm outline-none focus:border-ring"
+            <textarea key={`note:${clip.note}`} aria-label="备注" rows={2} translate="no" className="rounded border border-border bg-background px-2 py-1 text-sm outline-none focus:border-ring"
               defaultValue={clip.note} onBlur={(e) => { if (e.target.value !== clip.note) void patch({ note: e.target.value }) }} />
             {clip.usedBy.length > 0 && (
               <>

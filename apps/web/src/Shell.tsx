@@ -102,6 +102,12 @@ export function Shell({ session, activeId, activeFolderId, trashActive, libraryA
     void reload()
     void reloadLibrary()
   }, [reload, reloadLibrary, activeId])
+  useEffect(() => {
+    // Clips arrive from the browser extension, so refresh the inbox count when the window regains focus.
+    const onFocus = (): void => { void reloadLibrary() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [reloadLibrary])
 
   const createDoc = useCallback(async (event?: MouseEvent<HTMLButtonElement>): Promise<void> => {
     if ((event && event.detail > 1) || creatingDoc.current) return

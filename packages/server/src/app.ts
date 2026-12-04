@@ -673,7 +673,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (config.skillDir) {
       try {
         skill = skillDest(target, home)
-        installSkill(config.skillDir, skill)
+        if (!installSkill(config.skillDir, skill)) skill = null
       } catch (err) {
         console.error('installing the agent skill failed', err)
         skill = null

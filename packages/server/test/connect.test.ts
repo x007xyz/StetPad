@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -46,6 +46,13 @@ describe('agent config helpers', () => {
       installSkill(join(__dirname, '../../../skills/stetpad'), join(d, 'dest'))
       expect(readFileSync(join(d, 'dest', 'SKILL.md'), 'utf8')).toMatch(/^---\nname: stetpad\n/)
       expect(readFileSync(join(d, 'dest', 'mine.md'), 'utf8')).toBe('notes')
+      writeFileSync(join(d, 'own.md'), 'mine')
+      rmSync(join(d, 'dest', 'SKILL.md'))
+      symlinkSync(join(d, 'own.md'), join(d, 'dest', 'SKILL.md'))
+      installSkill(join(__dirname, '../../../skills/stetpad'), join(d, 'dest'))
+      expect(readFileSync(join(d, 'own.md'), 'utf8')).toBe('mine')
+      symlinkSync(join(d, 'dest'), join(d, 'linked'))
+      expect(installSkill(join(__dirname, '../../../skills/stetpad'), join(d, 'linked'))).toBe(false)
     } finally {
       rmSync(d, { recursive: true, force: true })
     }

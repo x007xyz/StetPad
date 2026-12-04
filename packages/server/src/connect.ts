@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** How an agent starts the MCP bridge in library mode. */
@@ -22,16 +22,26 @@ export function skillDest(target: ConnectTarget, home: string, env: NodeJS.Proce
   return join(env.CODEX_HOME || join(home, '.codex'), 'skills', 'stetpad')
 }
 
-/** Copies the Stetpad skill files over an older copy; files the user added stay. Plain reads, since the source can be inside app.asar. */
-export function installSkill(from: string, dest: string): void {
+/**
+ * Copies the Stetpad skill files over an older copy; files the user added stay. Plain reads,
+ * since the source can be inside app.asar. A symlinked skill folder is the user's own and is left
+ * alone; a symlinked file is replaced by a real one, never written through.
+ */
+export function installSkill(from: string, dest: string): boolean {
+  if (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) return false
   const copy = (src: string, to: string): void => {
     mkdirSync(to, { recursive: true })
     for (const e of readdirSync(src, { withFileTypes: true })) {
-      if (e.isDirectory()) copy(join(src, e.name), join(to, e.name))
-      else writeFileSync(join(to, e.name), readFileSync(join(src, e.name)))
+      const target = join(to, e.name)
+      if (e.isDirectory()) copy(join(src, e.name), target)
+      else {
+        if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(target)
+        writeFileSync(target, readFileSync(join(src, e.name)))
+      }
     }
   }
   copy(from, dest)
+  return true
 }
 
 export function codexConfigFile(home: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -76,7 +86,11 @@ export function writeCodexConfig(file: string, l: Launch): void {
   const before = existsSync(file) ? readFileSync(file, 'utf8') : ''
   const next = upsertCodexConfig(before, codexBlock(l))
   // The user's own config: keep what it was, in case they need it back.
-  if (before) writeFileSync(file + '.bak', before, { mode: 0o600 })
+  if (before) {
+    // It can hold an earlier token: readable by the user only, like the config itself.
+    writeFileSync(file + '.bak', before, { mode: 0o600 })
+    chmodSync(file + '.bak', 0o600)
+  }
   writeFileSync(file + '.tmp', next, { mode: 0o600 })
   renameSync(file + '.tmp', file)
 }

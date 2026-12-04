@@ -14,6 +14,10 @@ describe('@stetpad/clip domToBlocks', () => {
       { type: 'paragraph', attrs: {}, delta: [{ insert: 'Next' }] },
       { type: 'paragraph', attrs: {}, delta: [{ insert: 'tail ' }, { insert: 'bold', attributes: { bold: {} } }] },
     ])
+    expect(parse('first line<br>second line')).toEqual([
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'first line' }] },
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'second line' }] },
+    ])
   })
 
   it('drops hidden and executable content from table cells and rows', () => {

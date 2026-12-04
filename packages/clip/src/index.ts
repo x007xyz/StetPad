@@ -170,7 +170,7 @@ const BLOCK_TAGS = new Set([
 /** Elements that flow inside a line of text. */
 const INLINE_TAGS = new Set([
   'A', 'SPAN', 'B', 'STRONG', 'EM', 'I', 'U', 'S', 'DEL', 'INS', 'STRIKE', 'CODE', 'MARK', 'SUB', 'SUP', 'SMALL',
-  'ABBR', 'CITE', 'Q', 'TIME', 'KBD', 'VAR', 'DFN', 'BDI', 'BDO', 'LABEL', 'FONT', 'BR', 'MATH',
+  'ABBR', 'CITE', 'Q', 'TIME', 'KBD', 'VAR', 'DFN', 'BDI', 'BDO', 'LABEL', 'FONT', 'MATH',
 ])
 
 const collapse = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim()
@@ -624,6 +624,10 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
       if (math?.display) {
         flushRun()
         out.push({ type: 'codeBlock', attrs: { language: 'math' }, delta: [{ insert: math.tex }] })
+        continue
+      }
+      if (tag === 'BR') {
+        flushRun()
         continue
       }
       if (INLINE_TAGS.has(tag) && !hasBlockChild(node) && !node.querySelector?.('video,iframe')) {

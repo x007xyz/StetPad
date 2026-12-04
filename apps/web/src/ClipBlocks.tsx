@@ -1,3 +1,4 @@
+import { safeImageSrc } from '@stetpad/clip'
 import type { ReactNode } from 'react'
 import type { ClipBlock } from './api'
 import { cn } from './lib/utils'
@@ -53,7 +54,7 @@ export function ClipBlockView({ block: b }: { block: ClipBlock }) {
     case 'codeBlock': return <pre className="my-2 overflow-auto rounded-md bg-muted p-3 font-mono text-[13px]"><code>{plain(b)}</code></pre>
     case 'divider': return <hr className="my-4 border-border" />
     case 'image': {
-      const src = safeSrc(b.attrs.src)
+      const src = safeImageSrc(String(b.attrs.src ?? ''))
       if (!src) return null
       return (
         <figure className="my-3">
@@ -67,6 +68,32 @@ export function ClipBlockView({ block: b }: { block: ClipBlock }) {
       return src && b.attrs.kind !== 'embed'
         ? <video controls src={src} className="my-3 max-w-full rounded"><track kind="captions" /></video>
         : <p className="my-2 text-muted-foreground">[视频] {String(b.attrs.title ?? '')}</p>
+    }
+    case 'table': {
+      let rows: string[][] = []
+      try {
+        const parsed: unknown = JSON.parse(String(b.attrs.rows ?? '[]'))
+        if (Array.isArray(parsed)) rows = parsed.filter(Array.isArray).map((r) => r.map((c: unknown) => String(c ?? '')))
+      } catch {
+        // A malformed table shows nothing rather than breaking the page.
+      }
+      if (!rows.length) return null
+      return (
+        <div className="my-3 overflow-auto">
+          <table className="border-collapse text-sm">
+            <tbody>
+              {rows.map((r, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: rows are static
+                <tr key={i}>{r.map((c, j) => {
+                  const Cell = i === 0 ? 'th' : 'td'
+                  // biome-ignore lint/suspicious/noArrayIndexKey: cells are static
+                  return <Cell key={j} className="border border-border px-2 py-1 text-left align-top">{c}</Cell>
+                })}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
     }
     case 'linkCard': {
       const href = safeHref(b.attrs.url)

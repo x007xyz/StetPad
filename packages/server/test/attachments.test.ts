@@ -204,18 +204,11 @@ describe('exports and packages', () => {
     pngUrl = await upload(PNG, 'image/png', 'cover.png')
     sourceId = docId
     // A file block, a link card with a stored picture, and one card with a javascript: link that must be dropped.
-    const clip = await call(`/api/docs/${sourceId}/clip`, {
-      method: 'POST',
-      json: {
-        asSuggestion: false,
-        blocks: [
+    await server.appendBlocks(sourceId, [
           { type: 'file', attrs: { src: pdfUrl, name: 'report.pdf', mime: 'application/pdf', size: 2048 }, delta: [] },
           { type: 'linkCard', attrs: { url: 'https://blog.example.test/post', title: 'Hello', description: 'A post', site: 'Blog', image: pngUrl }, delta: [] },
           { type: 'linkCard', attrs: { url: 'javascript:alert(1)', title: 'bad' }, delta: [] },
-        ],
-      },
-    })
-    expect(clip.status).toBe(200)
+    ])
   })
 
   it('exports Markdown for both blocks, dropping the unsafe link card', async () => {

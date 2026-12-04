@@ -167,7 +167,7 @@ export function untar(dest: string): Writable {
   const root = normalize(dest + sep)
   let buf: Buffer = Buffer.alloc(0)
   /** The entry whose body is being read: a file to write (path), a long-name record (meta), or one to skip. */
-  let entry: { path: string | null; meta: 'x' | 'L' | null; left: number; pad: number; chunks: Buffer[] } | null = null
+  let entry: { path: string | null; exec?: boolean; meta: 'x' | 'L' | null; left: number; pad: number; chunks: Buffer[] } | null = null
   let longName: string | null = null
   const step = (): boolean => {
     if (entry) {
@@ -184,7 +184,8 @@ export function untar(dest: string): Writable {
       else if (entry.meta === 'x') longName = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(body.toString('utf8'))?.[1] ?? null
       else if (entry.path) {
         mkdirSync(dirname(entry.path), { recursive: true })
-        writeFileSync(entry.path, body, { mode: 0o644 })
+        writeFileSync(entry.path, body, { mode: entry.exec ? 0o755 : 0o644 })
+        if (entry.exec) chmodSync(entry.path, 0o755)
       }
       entry = null
       return true
@@ -205,7 +206,9 @@ export function untar(dest: string): Writable {
     const name = (longName ?? (prefix ? `${prefix}/${str(0, 100)}` : str(0, 100))).replace(/^package\//, '')
     longName = null
     const target = normalize(join(dest, name))
-    entry = { path: type === '0' && target.startsWith(root) ? target : null, meta: null, left: size, pad, chunks: [] }
+    // Keep the execute bit: packages ship native programs (e.g. Claude Code's CLI) that must stay runnable.
+    const exec = (parseInt(str(100, 8).trim() || '0', 8) & 0o111) !== 0
+    entry = { path: type === '0' && target.startsWith(root) ? target : null, exec, meta: null, left: size, pad, chunks: [] }
     return true
   }
   return new Writable({

@@ -7,12 +7,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Adapters } from '../src/adapters'
 
 /** A minimal ustar archive; a PAX record carries names over 100 bytes. */
-function tgz(files: Record<string, string>): Buffer {
+function tgz(files: Record<string, string>, executable: string[] = []): Buffer {
   const blocks: Buffer[] = []
-  const header = (name: string, size: number, type: string) => {
+  const header = (name: string, size: number, type: string, mode = '0000644') => {
     const h = Buffer.alloc(512)
     h.write(name.slice(0, 100), 0)
-    h.write('0000644\0', 100)
+    h.write(`${mode}\0`, 100)
     h.write(size.toString(8).padStart(11, '0') + '\0', 124)
     h.write('00000000000\0', 136)
     h.write(type, 156)
@@ -31,7 +31,7 @@ function tgz(files: Record<string, string>): Buffer {
       const pax = Buffer.from(`${rec.length + String(rec.length + 2).length}${rec}`)
       blocks.push(header('PaxHeader', pax.length, 'x'), ...body(pax))
     }
-    blocks.push(header(name, data.length, '0'), ...body(data))
+    blocks.push(header(name, data.length, '0', executable.includes(name) ? '0000755' : '0000644'), ...body(data))
   }
   blocks.push(Buffer.alloc(1024))
   return gzipSync(Buffer.concat(blocks))
@@ -83,13 +83,15 @@ describe('one-click ACP adapters', () => {
   it('runs the Claude Code adapter with Stetpad’s own Node', async () => {
     const root = tmp()
     const names = ['@agentclientprotocol/claude-agent-acp', '@agentclientprotocol/sdk', '@anthropic-ai/claude-agent-sdk', '@anthropic-ai/claude-agent-sdk-darwin-arm64', 'zod', 'diff']
-    const packages = Object.fromEntries(names.map((n) => [n, tgz({ 'package/package.json': '{}', 'package/dist/index.js': `// ${n}` })]))
+    const packages = Object.fromEntries(names.map((n) => [n, tgz({ 'package/package.json': '{}', 'package/dist/index.js': `// ${n}`, 'package/claude': '#!/bin/sh\n' }, ['package/claude'])]))
     const adapters = new Adapters(root, { command: '/Stetpad', env: { ELECTRON_RUN_AS_NODE: '1' } }, registry(packages), 'darwin', 'arm64')
     adapters.install('claude')
     await adapters.settled('claude')
     const launch = adapters.launch('claude')!
     expect(launch).toEqual({ command: '/Stetpad', args: [join(root, 'claude', '0.114.0', 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js')], env: { ELECTRON_RUN_AS_NODE: '1' } })
-    expect(existsSync(join(root, 'claude', '0.114.0', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-darwin-arm64', 'package.json'))).toBe(true)
+    const sdk = join(root, 'claude', '0.114.0', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-darwin-arm64')
+    expect(statSync(join(sdk, 'claude')).mode & 0o111).not.toBe(0)
+    expect(statSync(join(sdk, 'package.json')).mode & 0o111).toBe(0)
   })
 
   it('refuses a download whose hash does not match and keeps nothing', async () => {

@@ -44,8 +44,18 @@ describe('agent config helpers', () => {
       writeFileSync(join(d, 'dest', 'SKILL.md'), 'old')
       writeFileSync(join(d, 'dest', 'mine.md'), 'notes')
       installSkill(join(__dirname, '../../../skills/stetpad'), join(d, 'dest'))
-      expect(readFileSync(join(d, 'dest', 'SKILL.md'), 'utf8')).toMatch(/^---\nname: stetpad\n/)
+      expect(readFileSync(join(d, 'dest', 'SKILL.md'), 'utf8')).toMatch(/^---\r?\nname: stetpad\r?\n/)
       expect(readFileSync(join(d, 'dest', 'mine.md'), 'utf8')).toBe('notes')
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+  })
+
+  // Creating symlinks on Windows needs developer mode or admin rights.
+  it.skipIf(process.platform === 'win32')('never writes through a symlinked skill folder or file', () => {
+    const d = mkdtempSync(join(tmpdir(), 'aiw-skill-'))
+    try {
+      installSkill(join(__dirname, '../../../skills/stetpad'), join(d, 'dest'))
       writeFileSync(join(d, 'own.md'), 'mine')
       rmSync(join(d, 'dest', 'SKILL.md'))
       symlinkSync(join(d, 'own.md'), join(d, 'dest', 'SKILL.md'))

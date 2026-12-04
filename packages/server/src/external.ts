@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { accessSync, constants, statSync } from 'node:fs'
+import { accessSync, constants, mkdirSync, statSync } from 'node:fs'
 import type { Collab } from './collab'
 
 /**
@@ -18,14 +18,16 @@ export interface AgentDef {
   label: string
   command: string
   args: string[]
+  /** Shown in Settings while the agent is not installed. */
+  install?: string
 }
 
 const BUILT_IN: AgentDef[] = [
   { id: 'dsh', label: 'DSH', command: 'dsh', args: ['--profile', 'acp'] },
-  { id: 'pi', label: 'Pi', command: 'pi-acp', args: [] },
-  { id: 'claude', label: 'Claude Code', command: 'claude-agent-acp', args: [] },
-  { id: 'codex', label: 'Codex', command: 'codex-acp', args: [] },
-  { id: 'opencode', label: 'opencode', command: 'opencode', args: ['acp'] },
+  { id: 'pi', label: 'Pi', command: 'pi-acp', args: [], install: 'npm install -g pi-acp' },
+  { id: 'claude', label: 'Claude Code', command: 'claude-agent-acp', args: [], install: 'npm install -g @agentclientprotocol/claude-agent-acp' },
+  { id: 'codex', label: 'Codex', command: 'codex-acp', args: [], install: 'npm install -g @zed-industries/codex-acp' },
+  { id: 'opencode', label: 'opencode', command: 'opencode', args: ['acp'], install: 'npm install -g opencode-ai' },
 ]
 const BUILT_IN_IDS = new Set(BUILT_IN.map((b) => b.id))
 
@@ -131,7 +133,8 @@ export class ExternalAgents {
   private runs = new Map<string, Live>()
   private byDoc = new Map<string, string>()
 
-  constructor(private collab: Collab) {}
+  /** `workspace`: an empty directory the agents run in, so they don't pick up the app's own working directory. */
+  constructor(private collab: Collab, private workspace: string) {}
 
   /** Agents on this machine that the user can start in the Ai panel. */
   available(custom: AgentDef[] = []): { id: string; label: string }[] {
@@ -139,7 +142,7 @@ export class ExternalAgents {
   }
 
   /** Every agent the Settings page lists: the built-in ones and the user's own, installed or not. */
-  all(custom: AgentDef[] = []): { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean }[] {
+  all(custom: AgentDef[] = []): { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string }[] {
     return [...BUILT_IN, ...custom.filter((c) => !BUILT_IN_IDS.has(c.id))].map((a) => ({
       id: a.id,
       label: a.label,
@@ -147,6 +150,7 @@ export class ExternalAgents {
       args: a.args,
       installed: onPath(a.command),
       builtin: BUILT_IN_IDS.has(a.id),
+      ...(BUILT_IN_IDS.has(a.id) && a.install ? { install: a.install } : {}),
     }))
   }
 
@@ -174,7 +178,8 @@ export class ExternalAgents {
 
     await this.collab.snapshot(documentId, 'before-ai', 'system').catch(() => {})
     const run: ExternalRun = { id: randomUUID(), agent: def.label, status: 'running', text: '', steps: [] }
-    const child = spawn(def.command, def.args, { stdio: ['pipe', 'pipe', 'pipe'], env: process.env })
+    mkdirSync(this.workspace, { recursive: true })
+    const child = spawn(def.command, def.args, { stdio: ['pipe', 'pipe', 'pipe'], env: process.env, cwd: this.workspace })
     let nextId = 1
     let sessionId: string | null = null
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
@@ -250,7 +255,7 @@ export class ExternalAgents {
         await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } })
         const env = Object.entries(mcp.env ?? {}).map(([name, value]) => ({ name, value }))
         const session = await request<{ sessionId: string }>('session/new', {
-          cwd: process.cwd(),
+          cwd: this.workspace,
           mcpServers: [{ name: 'stetpad', command: mcp.command, args: [...mcp.args, '--author', def.label], env }],
         })
         sessionId = session.sessionId

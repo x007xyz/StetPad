@@ -14,11 +14,11 @@
     "yjs": "^13.6.33"
   },
   "devDependencies": {
-    "@hocuspocus/provider": "^4.8.0",
-    "@hocuspocus/server": "^4.8.0",
+    "@hocuspocus/provider": "^4.9.0",
+    "@hocuspocus/server": "^4.9.0",
     "@types/diff-match-patch": "^1.0.36",
     "@types/ws": "^8.18.2",
-    "fast-check": "^4.3.0",
-    "ws": "^8.23.0"
+    "fast-check": "^4.11.0",
+    "ws": "^8.23.1"
   }
 }

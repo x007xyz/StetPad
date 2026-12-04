@@ -55,6 +55,10 @@ export function chunkMarkdown(md: string, max = CHUNK_CHARS): string[] {
   return out
 }
 
+/** Drops a ```markdown fence the model put around its whole answer. Code fences inside the answer stay. */
+export const unwrapFence = (text: string): string =>
+  text.match(/^\s*```(?:markdown|md)?\n([\s\S]*?)\n```\s*$/)?.[1] ?? text
+
 /** Blocks for an article built from a clip: a source line, then the clip's content as quotes or as plain blocks. */
 export function clipBlocksForDoc(clip: Pick<ClipRow, 'title' | 'url' | 'site_name'>, body: Block[], mode: 'quote' | 'plain'): Block[] {
   const source = clip.site_name ? `${clip.title}（${clip.site_name}）` : clip.title
@@ -301,8 +305,8 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
           ? 'Clean up this Markdown excerpt of a web page. Remove navigation, ads, share buttons, cookie notices, related-article lists and other page furniture. Fix broken structure (headings, lists, paragraphs split mid-sentence). Keep the author\'s wording, facts and meaning; do not summarize, shorten or add anything. Keep image lines and links exactly as they are.'
           : `Translate this Markdown excerpt of a web page into ${lang}. First drop page furniture (navigation, ads, share buttons). Translate faithfully and completely; keep the Markdown structure, image lines, link targets and code unchanged.`
         const parts: string[] = []
-        for (const chunk of chunkMarkdown(blocksToMarkdown(input))) parts.push(await ask(`${task}\nOutput only the resulting Markdown.\n${untrusted}`, chunk))
-        const md = parts.join('\n\n').replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/gm, '$1')
+        for (const chunk of chunkMarkdown(blocksToMarkdown(input))) parts.push(unwrapFence(await ask(`${task}\nOutput only the resulting Markdown.\n${untrusted}`, chunk)))
+        const md = parts.join('\n\n')
         // The model must not add pictures: an image is kept only if the page had it.
         blocks = sanitizeBlocks(await fileToBlocks('ai.md', new TextEncoder().encode(md)))
           .filter((b) => b.type !== 'image' || images.has(String(b.attrs.src)))

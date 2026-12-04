@@ -48,7 +48,7 @@ export function registerSearchRoutes(api: Api, { store }: RouteDeps): void {
 }
 
 /** Folders: one level, owned by their creator. */
-export function registerFolderRoutes(api: Api, { store, agent, docFor, folderFor, notFound }: RouteDeps): void {
+export function registerFolderRoutes(api: Api, { store, agent, collab, docFor, folderFor, notFound }: RouteDeps): void {
   api.get('/folders', async (c) => c.json(await store.listFolders(c.get('user').id)))
   api.post('/folders', async (c) => {
     const body = (await c.req.json<{ name?: unknown } | null>().catch(() => null)) ?? {}
@@ -73,6 +73,7 @@ export function registerFolderRoutes(api: Api, { store, agent, docFor, folderFor
     if (!f) return notFound(c)
     if (agent.activeRun(AgentRuntime.folderKey(f.folder.id))) return c.json({ error: 'AI 任务运行中，暂不能删除' }, 409)
     await store.deleteFolder(f.folder.id) // its documents move to the root
+    collab.closeAgentConnections()
     return c.json({ ok: true })
   })
   api.put('/docs/:id/folder', async (c) => {
@@ -85,6 +86,7 @@ export function registerFolderRoutes(api: Api, { store, agent, docFor, folderFor
     if (folderId && !(await folderFor(c, folderId))) return notFound(c)
     if (d.doc.folder_id && agent.activeRun(AgentRuntime.folderKey(d.doc.folder_id))) return c.json({ error: 'AI 任务运行中，暂不能移动文档' }, 409)
     await store.setDocFolder(d.doc.id, folderId || null)
+    collab.closeAgentConnections((_, docId) => docId === d.doc.id)
     return c.json({ ok: true })
   })
 }

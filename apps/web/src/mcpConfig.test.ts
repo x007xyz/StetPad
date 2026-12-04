@@ -23,6 +23,7 @@ describe('MCP connection snippets', () => {
 
   it('builds a Codex config.toml block', () => {
     expect(codexToml(bridge, 'agt_x')).toBe([
+      '# Replaces any earlier [mcp_servers.stetpad] table: delete that one first.',
       '[mcp_servers.stetpad]',
       'command = "/Applications/Stetpad.app/Contents/MacOS/Stetpad"',
       'args = ["/Applications/Stetpad.app/Contents/Resources/app.asar/dist/mcp.mjs", "--connect", "/Users/me/Library/Application Support/stetpad/mcp-connection.json", "--author", "Codex"]',

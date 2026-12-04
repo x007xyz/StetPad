@@ -198,7 +198,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       const agentUser = await store.userByAgentToken(token)
       const doc = await store.getDoc(documentId)
       if (!agentUser || !doc || doc.user_id !== agentUser.user.id || !inScope(agentUser.scope, doc)) return null
-      return { user: agentUser.user, readOnly: !agentUser.scope.canEdit }
+      return { user: agentUser.user, readOnly: !agentUser.scope.canEdit, agentTokenId: agentUser.scope.tokenId }
     }
     const user = await userByToken(token)
     const doc = await store.getDoc(documentId)
@@ -695,7 +695,9 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   })
   api.delete('/agent-tokens/:id', async (c) => {
     if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
-    await store.deleteAgentToken(c.get('user').id, c.req.param('id'))
+    const id = c.req.param('id')
+    await store.deleteAgentToken(c.get('user').id, id)
+    collab.closeAgentConnections((tokenId) => tokenId === id)
     return c.json({ ok: true })
   })
 
@@ -1275,8 +1277,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const q = (c.req.query('q') ?? '').trim()
     if (!q) return c.json({ results: [] })
     await backfillSearchText(store, user.id)
-    const allowed = new Set((await store.listDocs(user.id)).filter((d) => inScope(scope, d)).map((d) => d.id))
-    const hits = (await store.searchDocs(user.id, q)).filter((h) => allowed.has(h.id))
+    const hits = await store.searchDocs(user.id, q, scope.folders)
     return c.json({ results: hits.slice(0, 20).map((h) => ({ id: h.id, title: h.title, folderId: h.folder_id, snippet: h.snippet })) })
   })
   app.route('/api/agent', agentApi)

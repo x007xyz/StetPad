@@ -98,7 +98,13 @@ async function docTools(docId: string): Promise<DocTools> {
 const provider_ok = (o: Open): boolean => o.provider.isSynced
 
 if (onlyDoc) await docTools(onlyDoc)
-const canEdit = onlyDoc ? true : await agentApi<{ canEdit: boolean }>('/library').then((l) => l.canEdit, () => true)
+/** Whether this connection may suggest edits; unknown until Stetpad answers once. */
+let canEdit: boolean | undefined = onlyDoc ? true : await agentApi<{ canEdit: boolean }>('/library').then((l) => l.canEdit, () => undefined)
+/** Read-only connections can't write, and the server would drop the edit silently: refuse up front. */
+async function mayEdit(): Promise<void> {
+  canEdit ??= (await agentApi<{ canEdit: boolean }>('/library')).canEdit
+  if (!canEdit) throw new Error('This Stetpad connection is read-only. Ask the user to reconnect with permission to suggest changes.')
+}
 
 const server = new McpServer({ name: 'stetpad', version: '0.2.0' })
 const text = (value: unknown) => ({
@@ -110,9 +116,10 @@ const NOTE = ' Blocks are written as `[block_id] content`; headings use #, lists
 const docIdShape = onlyDoc ? {} : { doc_id: z.string().describe('Document id from library_list or library_search') }
 
 /** Registers a document tool; in library mode it takes the document id as `doc_id`. */
-function docTool<S extends z.ZodRawShape>(name: string, description: string, shape: S, run: (tools: DocTools, a: z.infer<z.ZodObject<S>>) => unknown): void {
+function docTool<S extends z.ZodRawShape>(name: string, description: string, shape: S, run: (tools: DocTools, a: z.infer<z.ZodObject<S>>) => unknown, edits = false): void {
   server.registerTool(name, { description, inputSchema: { ...docIdShape, ...shape } }, (async (a: Record<string, unknown>) => {
     try {
+      if (edits) await mayEdit()
       const tools = await docTools(onlyDoc ?? String(a.doc_id))
       return text(run(tools, a as z.infer<z.ZodObject<S>>))
     } catch (err) {
@@ -141,13 +148,14 @@ docTool('document_outline', 'Headings and section sizes of the document.' + NOTE
 docTool('document_read', 'Read blocks by id, by range (from/to), or the whole document when no argument is given.', { block_ids: z.array(z.string()).optional(), from: z.string().optional(), to: z.string().optional() }, (t, a) => t.readBlocks(a))
 docTool('document_search', 'Find blocks containing a phrase.', { query: z.string() }, (t, a) => t.searchDocument(a.query))
 docTool('document_changes', 'Pending suggestions in the document.', {}, (t) => t.listChanges())
-if (canEdit) {
-  docTool('document_replace_block', 'Propose new content for one block (the complete block).', { block_id: z.string(), content: z.string(), reason }, (t, a) => t.replaceBlock(a.block_id, a.content, a.reason))
-  docTool('document_edit_text', 'Propose replacing a phrase that occurs exactly once in a block.', { block_id: z.string(), old_text: z.string(), new_text: z.string(), reason }, (t, a) => t.editText(a.block_id, a.old_text, a.new_text, a.reason))
-  docTool('document_insert_blocks', 'Propose new blocks after a block (null inserts at the top).', { after_block_id: z.string().nullable(), blocks: z.array(z.string()).min(1), reason }, (t, a) => t.insertBlocks(a.after_block_id, a.blocks, a.reason))
-  docTool('document_delete_block', 'Propose deleting a block.', { block_id: z.string(), reason }, (t, a) => t.deleteBlock(a.block_id, a.reason))
-  docTool('document_add_footnote', 'Attach a footnote to a phrase that occurs exactly once in a block. The note is listed at the end of the document. Use it for footnotes, citations or sources.', { block_id: z.string(), phrase: z.string(), note: z.string() }, (t, a) => t.addFootnote(a.block_id, a.phrase, a.note))
-  docTool('document_withdraw', 'Take back suggestions you made, by change id.', { change_ids: z.array(z.string()).min(1) }, (t, a) => t.withdrawChanges(a.change_ids))
+// Started before Stetpad (canEdit unknown): the edit tools are listed and check on use.
+if (canEdit !== false) {
+  docTool('document_replace_block', 'Propose new content for one block (the complete block).', { block_id: z.string(), content: z.string(), reason }, (t, a) => t.replaceBlock(a.block_id, a.content, a.reason), true)
+  docTool('document_edit_text', 'Propose replacing a phrase that occurs exactly once in a block.', { block_id: z.string(), old_text: z.string(), new_text: z.string(), reason }, (t, a) => t.editText(a.block_id, a.old_text, a.new_text, a.reason), true)
+  docTool('document_insert_blocks', 'Propose new blocks after a block (null inserts at the top).', { after_block_id: z.string().nullable(), blocks: z.array(z.string()).min(1), reason }, (t, a) => t.insertBlocks(a.after_block_id, a.blocks, a.reason), true)
+  docTool('document_delete_block', 'Propose deleting a block.', { block_id: z.string(), reason }, (t, a) => t.deleteBlock(a.block_id, a.reason), true)
+  docTool('document_add_footnote', 'Attach a footnote to a phrase that occurs exactly once in a block. The note is listed at the end of the document. Use it for footnotes, citations or sources.', { block_id: z.string(), phrase: z.string(), note: z.string() }, (t, a) => t.addFootnote(a.block_id, a.phrase, a.note), true)
+  docTool('document_withdraw', 'Take back suggestions you made, by change id.', { change_ids: z.array(z.string()).min(1) }, (t, a) => t.withdrawChanges(a.change_ids), true)
 }
 
 await server.connect(new StdioServerTransport())

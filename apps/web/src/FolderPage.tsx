@@ -13,7 +13,7 @@ import { Dialog, SheetContent } from './components/ui/dialog'
 import { Select } from './components/ui/select'
 import { Switch } from './components/ui/switch'
 import { Tip, TooltipProvider } from './components/ui/tooltip'
-import { getLang } from './i18n'
+import { getLang, t } from './i18n'
 import { useBlockPreview } from './lib/useBlockPreview'
 import { useMedia } from './lib/useMedia'
 import { isImeComposing } from './lib/keyboard'
@@ -328,7 +328,7 @@ function DocSection({ doc, first, author, trackingRef, force, onState, onRenamed
   }, [ready, visible, ydoc, author, trackingRef])
 
   const rename = async (input: HTMLInputElement): Promise<void> => {
-    const title = input.value.trim() || '未命名文档'
+    const title = input.value.trim() || t('未命名文档')
     if (title === doc.title) {
       input.value = title
       return

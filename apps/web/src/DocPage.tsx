@@ -813,7 +813,7 @@ export function DocPage({ id }: { id: string }) {
   }
 
   const rename = async (input: HTMLInputElement): Promise<void> => {
-    const title = input.value
+    const title = input.value.trim() ? input.value : t('未命名文档')
     if (!meta || title === meta.title) return
     try {
       await api(`/docs/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) })
@@ -822,7 +822,7 @@ export function DocPage({ id }: { id: string }) {
       workspace?.notify('标题保存失败，请重试。', { error: true })
       return
     }
-    setMeta({ ...meta, title: title.trim() || '未命名文档' })
+    setMeta({ ...meta, title: title.trim() })
     document.title = title
     void workspace?.reload()
   }

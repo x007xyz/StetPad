@@ -267,10 +267,11 @@ export class ExternalAgents {
         const env = Object.entries(mcp.env ?? {}).map(([name, value]) => ({ name, value }))
         const session = await request<{ sessionId: string }>('session/new', {
           cwd: this.workspace,
-          mcpServers: [{ name: 'stetpad', command: mcp.command, args: [...mcp.args, '--author', def.label], env }],
+          // Not "stetpad": codex-acp drops session servers whose name the user's Codex config already has.
+          mcpServers: [{ name: 'stetpad_document', command: mcp.command, args: [...mcp.args, '--author', def.label], env }],
         })
         sessionId = session.sessionId
-        const intro = 'You are editing a document through the "stetpad" MCP tools. Read it with document_read, and make every change with the document_* tools; do not use files or a shell. Each edit becomes a suggestion the user reviews. Finish with one sentence on what you changed.\n\nTask: '
+        const intro = 'You are editing a document through the "stetpad_document" MCP tools. Read it with document_read, and make every change with the document_* tools; do not use files or a shell. Each edit becomes a suggestion the user reviews. Finish with one sentence on what you changed.\n\nTask: '
         await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: intro + prompt }] })
         finish('done')
       } catch (err) {

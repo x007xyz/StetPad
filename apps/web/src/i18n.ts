@@ -615,6 +615,9 @@ Object.assign(EXACT, {
   '在终端里运行这条命令，然后重新打开 Claude Code。里面的令牌只显示这一次。': 'Run this command in a terminal, then restart Claude Code. The token in it is shown only once.',
   '把这段加到 ~/.codex/config.toml 里，然后重新打开 Codex。里面的令牌只显示这一次。': 'Add this to ~/.codex/config.toml, then restart Codex. The token in it is shown only once.',
   '把这段加到 Agent 的 MCP 配置文件里。里面的令牌只显示这一次。': 'Add this to the agent’s MCP configuration file. The token in it is shown only once.',
+  '一键连接': 'Connect',
+  '只生成配置': 'Just show the config',
+  '连接失败': 'Couldn’t connect',
   '只支持 http 或 https 链接': 'Only http and https links are supported',
   '无法解析这个网址的域名': 'Couldn’t resolve the URL’s domain name',
   '网页返回了无效的跳转': 'The website returned an invalid redirect',
@@ -624,6 +627,8 @@ Object.assign(EXACT, {
 })
 
 const PATTERNS: [RegExp, (...m: string[]) => string][] = [
+  [/^已连接 (.+?)(，并装好了 Stetpad Skill)?。重新打开 \1 后生效。$/, (_, a, skill) => `Connected ${a}${skill ? ' and installed the Stetpad skill' : ''}. Restart ${a} to use it.`],
+  [/^没能自动写入 (.+?) 的配置(，并装好了 Stetpad Skill)?。请按下面的说明手动添加。$/, (_, a, skill) => `Couldn’t update ${a}’s config automatically${skill ? ' (the Stetpad skill is installed)' : ''}. Add it by hand as shown below.`],
   [/^撤销"(.+)"的连接？$/, (_, name) => `Revoke the connection "${name}"?`],
   [/^数据库 ([\d.]+) MB，其中 ([\d.]+) MB 是删除内容后留下的空闲空间。压缩会把它还给磁盘，文档多时可能需要几秒。$/, (_, a, b) => `The database is ${a} MB, of which ${b} MB is free space left by deletions. Compacting gives it back to the disk and may take a few seconds with many documents.`],
   [/^导出 (.+)$/, (_, label) => `Export ${tr(label)}`],

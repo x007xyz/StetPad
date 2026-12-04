@@ -145,7 +145,7 @@ npm run pack                          # 打包时自动带上 desktop/drawio
 
 让 Claude Code、Codex 等在终端里运行的 Agent 读取 Stetpad 的文档并提修订建议。它们的修改同样以修订出现，不能替你接受或拒绝。
 
-在「设置 → MCP 连接」里选 Agent、能访问的范围（全部文档或指定文件夹）和权限（可以提修订建议或只读），点「生成连接」，再按提示把命令或配置复制到 Agent 里。每个连接有自己的令牌，可以随时撤销。Agent 使用时 Stetpad 要保持打开：桥接程序每次调用都从数据目录里的 `mcp-connection.json` 找到正在运行的 Stetpad。
+在「设置 → MCP 连接」里选 Agent、能访问的范围（全部文档或指定文件夹）和权限（可以提修订建议或只读）。Claude Code 和 Codex 点「一键连接」：Stetpad 会生成令牌，把 MCP 配置写进它们自己的配置（Claude Code 用 `claude mcp add --scope user`，Codex 写 `~/.codex/config.toml`），并把 [Stetpad Skill](skills/stetpad/SKILL.md) 装到 `~/.claude/skills/stetpad` 或 `~/.codex/skills/stetpad`。其他 Agent 点「生成连接」，按提示把配置复制过去。每个连接有自己的令牌，可以随时撤销。Agent 使用时 Stetpad 要保持打开：桥接程序每次调用都从数据目录里的 `mcp-connection.json` 找到正在运行的 Stetpad。
 
 连接后 Agent 有这些工具：`library_list`、`library_search`，以及带 `doc_id` 参数的 `document_*` 文档工具（只读连接没有修改类的工具）。
 

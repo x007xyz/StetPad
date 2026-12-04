@@ -1,0 +1,89 @@
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+/** How an agent starts the MCP bridge in library mode. */
+export interface Bridge { command: string; args: string[]; env?: Record<string, string>; connectionFile: string }
+export interface Launch { command: string; args: string[]; env: Record<string, string> }
+export type ConnectTarget = 'claude' | 'codex'
+export const TARGET_LABEL: Record<ConnectTarget, string> = { claude: 'Claude Code', codex: 'Codex' }
+
+export function bridgeLaunch(bridge: Bridge, token: string, author: string): Launch {
+  return {
+    command: bridge.command,
+    args: [...bridge.args, '--connect', bridge.connectionFile, '--author', author],
+    env: { ...bridge.env, STETPAD_TOKEN: token },
+  }
+}
+
+/** Where each agent reads user-level skills. */
+export function skillDest(target: ConnectTarget, home: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (target === 'claude') return join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'skills', 'stetpad')
+  return join(env.CODEX_HOME || join(home, '.codex'), 'skills', 'stetpad')
+}
+
+/** Copies the Stetpad skill folder, replacing an older copy. Plain reads, since the source can be inside app.asar. */
+export function installSkill(from: string, dest: string): void {
+  rmSync(dest, { recursive: true, force: true })
+  const copy = (src: string, to: string): void => {
+    mkdirSync(to, { recursive: true })
+    for (const e of readdirSync(src, { withFileTypes: true })) {
+      if (e.isDirectory()) copy(join(src, e.name), join(to, e.name))
+      else writeFileSync(join(to, e.name), readFileSync(join(src, e.name)))
+    }
+  }
+  copy(from, dest)
+}
+
+export function codexConfigFile(home: string, env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.CODEX_HOME || join(home, '.codex'), 'config.toml')
+}
+
+/** The `[mcp_servers.stetpad]` table. JSON strings are valid TOML basic strings. */
+export function codexBlock(l: Launch): string {
+  const env = Object.entries(l.env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ')
+  return [
+    '[mcp_servers.stetpad]',
+    `command = ${JSON.stringify(l.command)}`,
+    `args = [${l.args.map((a) => JSON.stringify(a)).join(', ')}]`,
+    `env = { ${env} }`,
+  ].join('\n')
+}
+
+/** Replaces any earlier stetpad server tables in a Codex config.toml and keeps everything else. */
+export function upsertCodexConfig(existing: string, block: string): string {
+  const kept: string[] = []
+  let skipping = false
+  for (const line of existing.split(/\r?\n/)) {
+    const header = /^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(#.*)?$/.exec(line)
+    if (header) skipping = /^mcp_servers\.("stetpad"|'stetpad'|stetpad)(\.|$)/.test(header[1]!)
+    if (!skipping) kept.push(line)
+  }
+  const rest = kept.join('\n').trimEnd()
+  return (rest ? rest + '\n\n' : '') + block + '\n'
+}
+
+export function writeCodexConfig(file: string, l: Launch): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const next = upsertCodexConfig(existsSync(file) ? readFileSync(file, 'utf8') : '', codexBlock(l))
+  writeFileSync(file + '.tmp', next, { mode: 0o600 })
+  renameSync(file + '.tmp', file)
+}
+
+/** The `claude mcp add` arguments that register Stetpad for every project of the user. */
+export function claudeAddArgs(l: Launch): string[] {
+  return ['mcp', 'add', 'stetpad', '--scope', 'user', ...Object.entries(l.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), '--', l.command, ...l.args]
+}
+
+const run = (cmd: string, args: string[]): Promise<{ ok: boolean; output: string }> =>
+  new Promise((resolve) => {
+    const child = execFile(cmd, args, { timeout: 20_000, killSignal: 'SIGKILL', encoding: 'utf8' }, (err, stdout, stderr) =>
+      resolve({ ok: !err, output: `${stdout ?? ''}${stderr ?? ''}`.trim() || (err?.message ?? '') }))
+    child.stdin?.end()
+  })
+
+/** Registers the bridge with Claude Code's own CLI, replacing an earlier registration. */
+export async function addToClaude(l: Launch, claude = 'claude'): Promise<{ ok: boolean; output: string }> {
+  await run(claude, ['mcp', 'remove', 'stetpad', '--scope', 'user'])
+  return run(claude, claudeAddArgs(l))
+}

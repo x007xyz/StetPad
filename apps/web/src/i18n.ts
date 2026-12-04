@@ -598,6 +598,11 @@ Object.assign(EXACT, {
   'AI 返回的字幕格式不正确': 'The AI returned captions in an invalid format',
   '不允许访问本机或内网地址': 'Local and private network addresses are not allowed',
   '请输入有效的网址': 'Enter a valid URL',
+  '一键安装': 'Install',
+  '正在下载…': 'Downloading…',
+  '这个 Agent 不支持一键安装': 'This agent can’t be installed in one click',
+  '这台电脑的系统不支持一键安装': 'One-click install doesn’t support this computer’s system',
+  '下载的适配器不完整': 'The downloaded adapter is incomplete',
   '只支持 http 或 https 链接': 'Only http and https links are supported',
   '无法解析这个网址的域名': 'Couldn’t resolve the URL’s domain name',
   '网页返回了无效的跳转': 'The website returned an invalid redirect',
@@ -607,6 +612,10 @@ Object.assign(EXACT, {
 })
 
 const PATTERNS: [RegExp, (...m: string[]) => string][] = [
+  [/^由 Stetpad 下载（(.+)）。首次使用前，请先在终端登录该 Agent，或设置它的 API 密钥。$/, (_, v) => `Downloaded by Stetpad (${v}). Before the first use, sign in to the agent in a terminal or set its API key.`],
+  [/^下载 (.+) 失败（(\d+)）$/, (_, p, n) => `Couldn’t download ${p} (${n})`],
+  [/^(.+) 校验失败$/, (_, p) => `${p} failed its integrity check`],
+  [/^(.+) 缺少校验信息$/, (_, p) => `${p} has no integrity hash`],
   [/^数据库 ([\d.]+) MB，其中 ([\d.]+) MB 是删除内容后留下的空闲空间。压缩会把它还给磁盘，文档多时可能需要几秒。$/, (_, a, b) => `The database is ${a} MB, of which ${b} MB is free space left by deletions. Compacting gives it back to the disk and may take a few seconds with many documents.`],
   [/^导出 (.+)$/, (_, label) => `Export ${tr(label)}`],
   [/^(Markdown|HTML|Word)（按修改稿）$/, (_, format) => `${format} (revised)`],

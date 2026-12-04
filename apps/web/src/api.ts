@@ -100,7 +100,7 @@ export interface ModelsResponse {
   presets: { id: string; label: string }[]
   externalAgents: { id: string; label: string }[]
   /** Desktop app only: every known agent, and whether it is installed on this machine. */
-  externalAgentsAll?: { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string }[]
+  externalAgentsAll?: { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string; download?: { version: string | null; installing: boolean; error?: string } }[]
   /** False when saved keys are stored in plain text: no usable OS keychain, or the browser dev mode. */
   keysEncrypted?: boolean
 }

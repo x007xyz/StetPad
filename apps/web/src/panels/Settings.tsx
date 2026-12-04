@@ -134,6 +134,16 @@ export function Settings({ onClose }: { onClose: () => void }) {
     setClipperTokens(tokens)
   }
 
+  const downloading = known.some((k) => k.download?.installing)
+  useEffect(() => {
+    if (!downloading) return
+    const timer = setInterval(() => void loadModels('providers', ++modelsSequence.current), 1500)
+    return () => clearInterval(timer)
+  }, [downloading])
+  const installAgent = async (id: string): Promise<void> => {
+    await post(`/external-agents/${id}/install`, {}).catch(() => {})
+    await loadModels('providers', ++modelsSequence.current)
+  }
   const load = async (): Promise<void> => {
     const sequence = ++loadSequence.current
     const modelSeq = ++modelsSequence.current
@@ -308,7 +318,14 @@ export function Settings({ onClose }: { onClose: () => void }) {
                       <td><code>{a.command}</code></td>
                       <td>{a.builtin ? '内置' : '自定义'}</td>
                       <td>
-                        {a.installed === undefined ? '保存后检测' : a.installed ? '已安装' : '未安装'}
+                        {a.download?.installing ? '正在下载…' : a.installed === undefined ? '保存后检测' : a.installed ? '已安装' : '未安装'}
+                        {a.installed && a.download?.version && <div className="muted small">由 Stetpad 下载（{a.download.version}）。首次使用前，请先在终端登录该 Agent，或设置它的 API 密钥。</div>}
+                        {a.installed === false && a.download && !a.download.installing && (
+                          <div className="agent-install">
+                            <Button variant="default" size="sm" onClick={() => void installAgent(a.id)}>一键安装</Button>
+                            {a.download.error && <span className="error small">{a.download.error}</span>}
+                          </div>
+                        )}
                         {a.installed === false && a.install && (
                           <div className="agent-install">
                             <code translate="no">{a.install}</code>

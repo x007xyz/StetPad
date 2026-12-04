@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, mkdirSync, statSync } from 'node:fs'
+import { Adapters, type Launch } from './adapters'
 import type { Collab } from './collab'
 
 /**
@@ -134,23 +135,31 @@ export class ExternalAgents {
   private byDoc = new Map<string, string>()
 
   /** `workspace`: an empty directory the agents run in, so they don't pick up the app's own working directory. */
-  constructor(private collab: Collab, private workspace: string) {}
+  constructor(private collab: Collab, private workspace: string, private adapters?: Adapters) {}
+
+  /** How to start an agent: the adapter Stetpad downloaded, else the command on PATH. Null: not installed. */
+  private launch(def: AgentDef): Launch | null {
+    const managed = BUILT_IN_IDS.has(def.id) ? this.adapters?.launch(def.id) : null
+    if (managed) return managed
+    return onPath(def.command) ? { command: def.command, args: def.args, env: {} } : null
+  }
 
   /** Agents on this machine that the user can start in the Ai panel. */
   available(custom: AgentDef[] = []): { id: string; label: string }[] {
-    return agents(custom).filter((a) => onPath(a.command)).map(({ id, label }) => ({ id, label }))
+    return agents(custom).filter((a) => this.launch(a)).map(({ id, label }) => ({ id, label }))
   }
 
   /** Every agent the Settings page lists: the built-in ones and the user's own, installed or not. */
-  all(custom: AgentDef[] = []): { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string }[] {
+  all(custom: AgentDef[] = []): { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string; download?: { version: string | null; installing: boolean; error?: string } }[] {
     return [...BUILT_IN, ...custom.filter((c) => !BUILT_IN_IDS.has(c.id))].map((a) => ({
       id: a.id,
       label: a.label,
       command: a.command,
       args: a.args,
-      installed: onPath(a.command),
+      installed: !!this.launch(a),
       builtin: BUILT_IN_IDS.has(a.id),
       ...(BUILT_IN_IDS.has(a.id) && a.install ? { install: a.install } : {}),
+      ...(BUILT_IN_IDS.has(a.id) && this.adapters && Adapters.installable(a.id) ? { download: this.adapters.status(a.id) } : {}),
     }))
   }
 
@@ -172,14 +181,15 @@ export class ExternalAgents {
   /** `custom` is the calling user's own agent list. */
   async start(agentId: string, prompt: string, documentId: string, mcp: { command: string; args: string[]; env?: Record<string, string> }, custom: AgentDef[] = []): Promise<string> {
     const def = agents(custom).find((a) => a.id === agentId)
-    if (!def || !onPath(def.command)) throw new Error('这台电脑上没有找到这个 Agent')
+    const how = def ? this.launch(def) : null
+    if (!def || !how) throw new Error('这台电脑上没有找到这个 Agent')
     const active = this.byDoc.get(documentId)
     if (active && this.runs.get(active)?.run.status === 'running') throw new Error('这篇文档已有一个外部 Agent 在运行')
 
     await this.collab.snapshot(documentId, 'before-ai', 'system').catch(() => {})
     const run: ExternalRun = { id: randomUUID(), agent: def.label, status: 'running', text: '', steps: [] }
     mkdirSync(this.workspace, { recursive: true })
-    const child = spawn(def.command, def.args, { stdio: ['pipe', 'pipe', 'pipe'], env: process.env, cwd: this.workspace })
+    const child = spawn(how.command, how.args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...how.env }, cwd: this.workspace })
     let nextId = 1
     let sessionId: string | null = null
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()

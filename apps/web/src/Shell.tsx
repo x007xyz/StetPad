@@ -1,6 +1,6 @@
-import { ChevronRight, ChevronsLeft, FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, PanelLeft, Pencil, Plus, Search, Settings as SettingsIcon, Trash, Trash2 } from 'lucide-react'
+import { BookMarked, ChevronRight, ChevronsLeft, FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, PanelLeft, Pencil, Plus, Search, Settings as SettingsIcon, Trash, Trash2 } from 'lucide-react'
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { api, ApiError, post, type DocMeta, type Folder } from './api'
+import { api, ApiError, post, type ClipCounts, type DocMeta, type Folder } from './api'
 import { go, type Session } from './App'
 import { t } from './i18n'
 import { ConfirmHost, confirmAction } from './components/confirm'
@@ -29,6 +29,9 @@ interface Ctx {
   createDoc: (event?: MouseEvent<HTMLButtonElement>) => Promise<void>
   removeDoc: (d: DocMeta) => Promise<void>
   notify: (text: string, options?: { error?: boolean }) => void
+  /** Clips waiting in the library inbox. */
+  inboxCount: number
+  reloadLibrary: () => Promise<void>
   /** Bumped whenever the shell moves a document to the trash. */
   trashVersion: number
   openSearch: () => void
@@ -68,7 +71,7 @@ export function SidebarToggle({ className }: { className?: string }) {
   )
 }
 
-export function Shell({ session, activeId, activeFolderId, trashActive, children }: { session: Session; activeId?: string; activeFolderId?: string; trashActive?: boolean; children: ReactNode }) {
+export function Shell({ session, activeId, activeFolderId, trashActive, libraryActive, children }: { session: Session; activeId?: string; activeFolderId?: string; trashActive?: boolean; libraryActive?: boolean; children: ReactNode }) {
   const isMobile = useMedia('(max-width: 767px)')
   const [docs, setDocs] = useState<DocMeta[] | null>(null)
   const [folders, setFolders] = useState<Folder[]>([])
@@ -78,6 +81,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
   const [searchOpen, setSearchOpen] = useState(false)
   const [toast, setToast] = useState<{ text: string; nonce: number; error?: boolean } | null>(null)
   const [trashVersion, setTrashVersion] = useState(0)
+  const [inboxCount, setInboxCount] = useState(0)
   const reloadVersion = useRef(0)
   const creatingDoc = useRef(false)
   const notify = useCallback((text: string, options?: { error?: boolean }): void => {
@@ -91,9 +95,13 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
     setDocs(d)
     setFolders(f)
   }, [])
+  const reloadLibrary = useCallback(async (): Promise<void> => {
+    setInboxCount((await api<ClipCounts>('/library/counts').catch(() => null))?.inbox ?? 0)
+  }, [])
   useEffect(() => {
     void reload()
-  }, [reload, activeId])
+    void reloadLibrary()
+  }, [reload, reloadLibrary, activeId])
 
   const createDoc = useCallback(async (event?: MouseEvent<HTMLButtonElement>): Promise<void> => {
     if ((event && event.detail > 1) || creatingDoc.current) return
@@ -196,8 +204,8 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
   }, [isMobile])
 
   const ctx: Ctx = useMemo(() => ({
-    session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, trashVersion, openSearch, sidebarOpen, toggleSidebar, openSettings: () => setSettings(true), isMobile,
-  }), [session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, trashVersion, openSearch, sidebarOpen, toggleSidebar, isMobile])
+    session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, inboxCount, reloadLibrary, trashVersion, openSearch, sidebarOpen, toggleSidebar, openSettings: () => setSettings(true), isMobile,
+  }), [session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, inboxCount, reloadLibrary, trashVersion, openSearch, sidebarOpen, toggleSidebar, isMobile])
 
   const sidebar = (
     <SidebarBody
@@ -205,6 +213,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
       activeId={activeId}
       activeFolderId={activeFolderId}
       trashActive={trashActive}
+      libraryActive={libraryActive}
       onNavigate={() => setMobileOpen(false)}
     />
   )
@@ -245,8 +254,8 @@ function Toast({ text, error, onClose }: { text: string; error?: boolean; onClos
   )
 }
 
-function SidebarBody({ ctx, activeId, activeFolderId, trashActive, onNavigate }: {
-  ctx: Ctx; activeId?: string; activeFolderId?: string; trashActive?: boolean; onNavigate: () => void
+function SidebarBody({ ctx, activeId, activeFolderId, trashActive, libraryActive, onNavigate }: {
+  ctx: Ctx; activeId?: string; activeFolderId?: string; trashActive?: boolean; libraryActive?: boolean; onNavigate: () => void
 }) {
   const { docs, folders, createFolder, renameFolder, removeFolder, moveDoc, createDoc, removeDoc, openSearch, toggleSidebar, openSettings, isMobile } = ctx
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(read('aiw.folders.collapsed').split(',').filter(Boolean)))
@@ -323,6 +332,11 @@ function SidebarBody({ ctx, activeId, activeFolderId, trashActive, onNavigate }:
           <Search className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">搜索文档</span>
           <kbd className="shrink-0 rounded border border-border px-1 font-sans text-[11px]">{/Mac|iPhone|iPad|iPod/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
+        </button>
+        <button className={cn('mt-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-accent', libraryActive && 'bg-accent')} aria-current={libraryActive ? 'page' : undefined} onClick={() => { go({ page: 'library' }); onNavigate() }}>
+          <BookMarked className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">资料库</span>
+          {ctx.inboxCount > 0 && <span className="shrink-0 rounded-full bg-accent px-1.5 text-[11px] text-muted-foreground" aria-label={`待整理 ${ctx.inboxCount}`}>{ctx.inboxCount}</span>}
         </button>
       </div>
 

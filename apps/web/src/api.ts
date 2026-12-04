@@ -187,3 +187,15 @@ export interface NotifyResult { ai: boolean }
 export function notifyComment(docId: string, commentId: string, reply?: number): Promise<boolean> {
   return post<NotifyResult>(`/docs/${docId}/comments/${commentId}/notify`, reply === undefined ? {} : { reply }).then((r) => r.ai).catch(() => false)
 }
+
+export type ClipStatus = 'inbox' | 'filed' | 'archived'
+/** A clipped page in the resource library. Its body is read-only. */
+export interface Clip {
+  id: string; title: string; created_at: number; updated_at: number
+  url: string; canonical_url: string; site_name: string; author: string; published_at: string
+  summary: string; note: string; processing: string; status: ClipStatus; topic_id: string | null; tags: string[]
+}
+export interface ClipBlock { id: string; type: string; attrs: Record<string, unknown>; delta: { insert: string; attributes?: Record<string, unknown> }[] }
+export type ClipDetail = Clip & { blocks: ClipBlock[]; usedBy: { id: string; title: string }[] }
+export interface Topic { id: string; name: string; created_at: number; n: number }
+export type ClipCounts = Record<ClipStatus, number>

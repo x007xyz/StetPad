@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startServer, type RunningServer } from '../src'
-import { canonicalUrl, chunkMarkdown, unwrapFence } from '../src/routes/resources'
+import { canonicalUrl, chunkMarkdown, excerpt, unwrapFence } from '../src/routes/resources'
 
 /** A fake OpenAI-compatible model: answers by the task named in the system prompt. */
 const prompts: { system: string; user: string }[] = []
@@ -67,6 +67,11 @@ describe('canonical urls and chunks', () => {
   it('unwraps only a fence around the whole answer', () => {
     expect(unwrapFence('```markdown\nText.\n```')).toBe('Text.')
     expect(unwrapFence('Intro.\n\n```\ncode\n```\n\nMore.')).toBe('Intro.\n\n```\ncode\n```\n\nMore.')
+  })
+  it('sends the passage that matches, not just the opening', () => {
+    const text = `${'a'.repeat(5000)} Zebra stripes ${'b'.repeat(5000)}`
+    expect(excerpt(text, ['zebra'])).toContain('Zebra stripes')
+    expect(excerpt('short', ['none'])).toBe('short')
   })
   it('splits Markdown at blank lines', () => {
     expect(chunkMarkdown('aaaa\n\nbbbb\n\ncccc', 10)).toEqual(['aaaa\n\nbbbb', 'cccc'])

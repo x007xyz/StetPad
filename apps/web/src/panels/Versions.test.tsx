@@ -8,6 +8,10 @@ import { ConfirmHost } from '../components/confirm'
 import { alignBlocks } from './DiffView'
 import type { RichBlock } from '../api'
 
+// Vitest runs under Node; apps/web has no Node typings.
+type ProcessEvents = { on(event: string, listener: (reason: unknown) => void): void; off(event: string, listener: (reason: unknown) => void): void }
+const nodeProcess = (globalThis as unknown as { process: ProcessEvents }).process
+
 vi.mock('../components/ui/popover', () => {
   const State = createContext({ open: false, onOpenChange: (_open: boolean) => {} })
   return {
@@ -124,7 +128,7 @@ it('shows snapshot errors and lets comparison be retried without losing selectio
   const fetchMock = vi.fn().mockImplementation((url: string) => url === '/api/versions/v1'
     ? snapshot() : Promise.resolve(Response.json([version])))
   const unhandled = vi.fn()
-  process.on('unhandledRejection', unhandled)
+  nodeProcess.on('unhandledRejection', unhandled)
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.createElement('div')
@@ -149,7 +153,7 @@ it('shows snapshot errors and lets comparison be retried without losing selectio
   } finally {
     act(() => root.unmount())
     container.remove()
-    process.off('unhandledRejection', unhandled)
+    nodeProcess.off('unhandledRejection', unhandled)
     vi.unstubAllGlobals()
   }
 })
@@ -159,7 +163,8 @@ it('restores a version only after accepting the in-app dialog', async () => {
   const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(Response.json([version])))
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const nativeConfirm = vi.fn(() => false)
+  vi.stubGlobal('confirm', nativeConfirm)
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -181,7 +186,6 @@ it('restores a version only after accepting the in-app dialog', async () => {
   } finally {
     act(() => root.unmount())
     container.remove()
-    nativeConfirm.mockRestore()
     vi.unstubAllGlobals()
   }
 })
@@ -193,7 +197,8 @@ it.each([
   const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(Response.json([version])))
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const prompt = vi.spyOn(window, 'prompt').mockImplementation(() => { throw new Error('prompt() is not supported.') })
+  const prompt = vi.fn(() => { throw new Error('prompt() is not supported.') })
+  vi.stubGlobal('prompt', prompt)
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -218,7 +223,6 @@ it.each([
   } finally {
     act(() => root.unmount())
     container.remove()
-    prompt.mockRestore()
     vi.unstubAllGlobals()
   }
 })

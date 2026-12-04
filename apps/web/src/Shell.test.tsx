@@ -9,6 +9,11 @@ import { Shell, useWorkspace } from './Shell'
 
 vi.mock('./App', () => ({ go: vi.fn() }))
 
+function Consumer({ onWorkspace }: { onWorkspace: (workspace: ReturnType<typeof useWorkspace>) => void }) {
+  onWorkspace(useWorkspace())
+  return null
+}
+
 it.each(['http', 'network', 'success'])('handles document creation (%s)', async (result) => {
   vi.mocked(go).mockClear()
   const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -21,15 +26,11 @@ it.each(['http', 'network', 'success'])('handles document creation (%s)', async 
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   let createDoc!: () => Promise<void>
-  function Consumer() {
-    createDoc = useWorkspace().createDoc
-    return null
-  }
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
   try {
-    await act(async () => root.render(<Shell session={{ user: { id: 'me', email: '' } }}><Consumer /></Shell>))
+    await act(async () => root.render(<Shell session={{ user: { id: 'me', email: '' } }}><Consumer onWorkspace={(w) => { createDoc = w.createDoc }} /></Shell>))
     await act(async () => {
       await expect(createDoc()).resolves.toBeUndefined()
     })
@@ -59,15 +60,11 @@ it('ignores overlapping document creation calls but allows a later create', asyn
   ))
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   let createDoc!: () => Promise<void>
-  function Consumer() {
-    createDoc = useWorkspace().createDoc
-    return null
-  }
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
   try {
-    await act(async () => root.render(<Shell session={{ user: { id: 'me', email: '' } }}><Consumer /></Shell>))
+    await act(async () => root.render(<Shell session={{ user: { id: 'me', email: '' } }}><Consumer onWorkspace={(w) => { createDoc = w.createDoc }} /></Shell>))
     await act(async () => {
       const first = createDoc()
       const second = createDoc()
@@ -253,15 +250,11 @@ it.each([
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   let workspace!: ReturnType<typeof useWorkspace>
-  function Consumer() {
-    workspace = useWorkspace()
-    return null
-  }
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
   try {
-    await act(async () => root.render(<Shell session={{ user: { id: 'me', email: '' } }} activeFolderId={folder.id}><Consumer /></Shell>))
+    await act(async () => root.render(<Shell session={{ user: { id: 'me', email: '' } }} activeFolderId={folder.id}><Consumer onWorkspace={(w) => { workspace = w }} /></Shell>))
     for (const message of [error, '请求失败（500）', fallback, null]) {
       fetchMock.mockClear()
       const run = () => method === 'DELETE' ? workspace.removeFolder(folder)

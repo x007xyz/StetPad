@@ -7,6 +7,9 @@ export interface ClipperTokenRow { id: string; user_id: string; name: string; cr
 /** `space_id` is a legacy column from the team-space era: it is always null for new rows and is no longer used for scoping. */
 export interface DocRow { id: string; user_id: string; space_id: string | null; folder_id: string | null; title: string; created_at: number; updated_at: number }
 /** A single-level group of documents, owned by its creator. */
+/** A long-lived token an external agent's MCP bridge uses. `folders` null: every document. */
+export interface AgentTokenRow { id: string; name: string; folders: string[] | null; can_edit: boolean; created_at: number; last_used_at: number }
+export interface AgentScope { tokenId: string; folders: string[] | null; canEdit: boolean }
 export interface FolderRow { id: string; user_id: string; space_id: string | null; name: string; created_at: number }
 export interface VersionRow {
   id: string; document_id: string; label: string | null; trigger: string; author: string
@@ -179,7 +182,8 @@ export class Store {
       create table if not exists usage_ledger(user_id text not null, day text not null, model text not null, input_tokens ${int} not null, output_tokens ${int} not null, runs ${int} not null, primary key(user_id, day, model));
       create table if not exists settings(user_id text not null, key text not null, value text not null, primary key(user_id, key));
       create table if not exists folders(id text primary key, user_id text not null, space_id text, name text not null, created_at ${int} not null);
-      create table if not exists clipper_tokens(id text primary key, user_id text not null, name text not null, token_hash text unique not null, created_at ${int} not null, last_used_at ${int} not null)
+      create table if not exists clipper_tokens(id text primary key, user_id text not null, name text not null, token_hash text unique not null, created_at ${int} not null, last_used_at ${int} not null);
+      create table if not exists agent_tokens(id text primary key, user_id text not null, name text not null, token_hash text unique not null, folders text, can_edit ${int} not null, created_at ${int} not null, last_used_at ${int} not null)
     `)
     // Columns added after the first release. Each statement fails harmlessly when the column exists.
     for (const stmt of [
@@ -778,5 +782,38 @@ export class Store {
   }
   deleteClipperToken(userId: string, id: string): Promise<void> {
     return this.sql.run('delete from clipper_tokens where id = ? and user_id = ?', [id, userId])
+  }
+
+  // --- external agent (MCP) tokens
+  async createAgentToken(userId: string, opts: { name: string; folders: string[] | null; canEdit: boolean }): Promise<AgentTokenRow & { token: string }> {
+    const id = randomUUID()
+    const token = 'agt_' + randomBytes(24).toString('base64url')
+    const name = opts.name.trim().slice(0, 60) || '外部 Agent'
+    const now = this.now()
+    await this.sql.run(
+      'insert into agent_tokens(id, user_id, name, token_hash, folders, can_edit, created_at, last_used_at) values (?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, userId, name, Store.hashToken(token), opts.folders ? JSON.stringify(opts.folders) : null, opts.canEdit ? 1 : 0, now, now],
+    )
+    return { id, name, folders: opts.folders, can_edit: opts.canEdit, created_at: now, last_used_at: now, token }
+  }
+  async userByAgentToken(token: string): Promise<{ user: User; scope: AgentScope } | null> {
+    if (!token.startsWith('agt_')) return null
+    const row = await this.one<{ id: string; email: string; token_id: string; folders: string | null; can_edit: number }>(
+      'select u.id, u.email, t.id as token_id, t.folders, t.can_edit from agent_tokens t join users u on u.id = t.user_id where t.token_hash = ?',
+      [Store.hashToken(token)],
+    )
+    if (!row) return null
+    await this.sql.run('update agent_tokens set last_used_at = ? where id = ?', [this.now(), row.token_id])
+    return { user: { id: row.id, email: row.email }, scope: { tokenId: row.token_id, folders: row.folders ? (JSON.parse(row.folders) as string[]) : null, canEdit: !!Number(row.can_edit) } }
+  }
+  async listAgentTokens(userId: string): Promise<AgentTokenRow[]> {
+    const rows = await this.sql.all<{ id: string; name: string; folders: string | null; can_edit: number; created_at: number; last_used_at: number }>(
+      'select id, name, folders, can_edit, created_at, last_used_at from agent_tokens where user_id = ? order by created_at desc',
+      [userId],
+    )
+    return rows.map((r) => ({ ...r, folders: r.folders ? (JSON.parse(r.folders) as string[]) : null, can_edit: !!Number(r.can_edit) }))
+  }
+  deleteAgentToken(userId: string, id: string): Promise<void> {
+    return this.sql.run('delete from agent_tokens where id = ? and user_id = ?', [id, userId])
   }
 }

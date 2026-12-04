@@ -398,6 +398,8 @@ Agent 读到的是修改稿，其中包含它自己上一次的插入。它再�
 
 桌面端：本地服务把工具层作为 MCP 服务暴露，应用通过 ACP 启动用户本机的 Agent 并把 MCP 地址和限定在当前文档的凭据交给它。Pi（`pi-acp`）、DSH（`dsh --profile acp`）、Claude Code、Codex、opencode 都以这种方式接入。它们的修改同样是修订，作者显示为该 Agent。
 
+用户自己在终端里运行的 Agent（Claude Code、Codex 等）用「设置 → MCP 连接」生成的 `agt_` 令牌接入：令牌只存哈希，可以撤销；范围是全部文档或指定的文件夹，权限是只读或可以提修订（只读令牌的协同连接也是只读的）。这类令牌只能用 `/api/agent/*`（列出、搜索）和 `/collab`，不能访问其余接口。桥接程序（打包后的 `mcp.mjs`，用 Electron 以 Node 方式运行）每次调用都读数据目录里的 `mcp-connection.json` 找到当前端口，所以应用重启、端口变化后不用改配置。
+
 为什么内置 Agent 不直接用 Pi 或 DSH 作内核：
 
 | | 判断 |
@@ -475,6 +477,7 @@ assets (id, document_id, mime, size, name, storage, sha256, …)
                                        文件本体在 assets/ 目录，按 sha256 去重
 ai_chats, ai_runs, ai_events           对话、运行、可重放的事件
 usage_ledger (user_id, day, model, …)  用量
+agent_tokens                           外部 Agent 的 MCP 令牌（只存哈希）：名称、范围（全部文档或文件夹列表）、只读或可提修订
 settings (user_id, key, value)         设置、写作偏好、模型选择、加密后的密钥
 clipper_tokens                         剪藏插件的配对令牌（只存哈希）
 ```

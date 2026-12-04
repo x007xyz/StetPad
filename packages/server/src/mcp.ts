@@ -1,5 +1,5 @@
-import { projectBlocks } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
+import { readFileSync } from 'node:fs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import * as Y from 'yjs'
@@ -14,90 +14,145 @@ import { DocTools } from './tools'
  * pending suggestions attributed to it. It can read and propose; it cannot
  * accept or reject.
  *
- *   tsx src/mcp.ts --url http://127.0.0.1:8787 --token <token> --doc <id> [--author "Pi"]
+ *   One document, as the app starts it for an ACP agent:
+ *     tsx src/mcp.ts --url http://127.0.0.1:8787 --token <token> --doc <id> [--author "Pi"]
+ *   The library an agent token (`agt_...`, created in Settings) covers, for agents the user runs:
+ *     STETPAD_TOKEN=agt_... mcp.mjs --connect <data dir>/mcp-connection.json [--author "Claude Code"]
  *
- * `--token` is the desktop app's local token or a browser clipper token (`clp_...`).
+ * In library mode the app may be closed when the agent starts, so the server is looked up on each call.
  */
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`)
   return i >= 0 ? process.argv[i + 1] : undefined
 }
 
-const url = arg('url') ?? process.env.AIW_URL
-const token = arg('token') ?? process.env.AIW_TOKEN
-const docId = arg('doc') ?? process.env.AIW_DOC
+const connectFile = arg('connect') ?? process.env.STETPAD_CONNECT
+const fixedUrl = arg('url') ?? process.env.AIW_URL
+const token = arg('token') ?? process.env.STETPAD_TOKEN ?? process.env.AIW_TOKEN
+const onlyDoc = arg('doc') ?? process.env.AIW_DOC
 const author = arg('author') ?? process.env.AIW_AUTHOR ?? 'External agent'
-if (!url || !token || !docId) {
-  console.error('usage: mcp --url <server> --token <token> --doc <document id> [--author <name>]')
+if (!token || (!fixedUrl && !connectFile) || (!onlyDoc && !token.startsWith('agt_'))) {
+  console.error('usage: mcp --url <server> --token <token> --doc <document id> [--author <name>]\n       mcp --connect <connection file> [--author <name>]   (token in STETPAD_TOKEN)')
   process.exit(2)
 }
 
-const doc = new Y.Doc()
-const provider = new HocuspocusProvider({
-  url: url.replace(/^http/, 'ws').replace(/\/$/, '') + '/collab',
-  name: docId,
-  document: doc,
-  token,
-})
-await new Promise<void>((resolve, reject) => {
-  const timer = setTimeout(() => reject(new Error('timed out connecting to the document')), 15_000)
-  provider.on('synced', () => {
-    clearTimeout(timer)
-    resolve()
-  })
-  provider.on('authenticationFailed', () => {
-    clearTimeout(timer)
-    reject(new Error('access to the document was refused'))
-  })
-})
+const NOT_RUNNING = 'Stetpad is not running. Ask the user to open the Stetpad app, then try again.'
+const serverUrl = (): string => {
+  if (fixedUrl) return fixedUrl.replace(/\/$/, '')
+  try {
+    return String((JSON.parse(readFileSync(connectFile!, 'utf8')) as { url: string }).url).replace(/\/$/, '')
+  } catch {
+    throw new Error(NOT_RUNNING)
+  }
+}
 
-const tools = new DocTools(doc, { author, runId: `mcp-${Date.now()}` })
-const server = new McpServer({ name: 'stetpad', version: '0.1.0' })
+async function agentApi<T>(path: string): Promise<T> {
+  const res = await fetch(serverUrl() + '/api/agent' + path, { headers: { authorization: `Bearer ${token}` } }).catch(() => {
+    throw new Error(NOT_RUNNING)
+  })
+  if (res.status === 401) throw new Error('The Stetpad token was revoked or is invalid. Ask the user to create a new connection in Stetpad Settings.')
+  if (!res.ok) throw new Error(`Stetpad answered ${res.status}`)
+  return (await res.json()) as T
+}
+
+interface Open { provider: HocuspocusProvider; tools: DocTools; used: number }
+const open = new Map<string, Open>()
+const MAX_OPEN = 8
+
+/** A live connection to one document, joined as a collaborator. */
+async function docTools(docId: string): Promise<DocTools> {
+  const hit = open.get(docId)
+  if (hit && provider_ok(hit)) {
+    hit.used = Date.now()
+    return hit.tools
+  }
+  hit?.provider.destroy()
+  open.delete(docId)
+  const doc = new Y.Doc()
+  const provider = new HocuspocusProvider({ url: serverUrl().replace(/^http/, 'ws') + '/collab', name: docId, document: doc, token: token! })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(onlyDoc ? 'timed out connecting to the document' : NOT_RUNNING)), 15_000)
+      provider.on('synced', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+      provider.on('authenticationFailed', () => {
+        clearTimeout(timer)
+        reject(new Error(onlyDoc ? 'access to the document was refused' : `No access to document ${docId}: it does not exist or is outside what this connection may use.`))
+      })
+    })
+  } catch (err) {
+    provider.destroy()
+    throw err
+  }
+  const entry: Open = { provider, tools: new DocTools(doc, { author, runId: `mcp-${Date.now()}` }), used: Date.now() }
+  open.set(docId, entry)
+  if (open.size > MAX_OPEN) {
+    const [oldest] = [...open.entries()].sort((a, b) => a[1].used - b[1].used)[0]!
+    open.get(oldest)?.provider.destroy()
+    open.delete(oldest)
+  }
+  return entry.tools
+}
+const provider_ok = (o: Open): boolean => o.provider.isSynced
+
+if (onlyDoc) await docTools(onlyDoc)
+const canEdit = onlyDoc ? true : await agentApi<{ canEdit: boolean }>('/library').then((l) => l.canEdit, () => true)
+
+const server = new McpServer({ name: 'stetpad', version: '0.2.0' })
 const text = (value: unknown) => ({
   content: [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
 })
+const failed = (err: unknown) => ({ isError: true, content: [{ type: 'text' as const, text: err instanceof Error ? err.message : String(err) }] })
 const reason = z.string().optional().describe('One short sentence on why this change helps')
 const NOTE = ' Blocks are written as `[block_id] content`; headings use #, lists use -, 1. or - [ ], quotes use >, code uses a fence with a language (```mermaid, ```drawio), math uses $$ lines, images use ![alt](src "caption"), videos use !video[title](src), attachments use !file[name](src), link cards use !link[title](url). Every edit becomes a pending suggestion for the user to accept or reject.'
+const docIdShape = onlyDoc ? {} : { doc_id: z.string().describe('Document id from library_list or library_search') }
 
-server.registerTool('document_outline', { description: 'Headings and section sizes of the document.' + NOTE, inputSchema: {} }, async () => text(tools.getOutline()))
-server.registerTool(
-  'document_read',
-  { description: 'Read blocks by id, by range (from/to), or the whole document when no argument is given.', inputSchema: { block_ids: z.array(z.string()).optional(), from: z.string().optional(), to: z.string().optional() } },
-  async (a) => text(tools.readBlocks(a)),
-)
-server.registerTool('document_search', { description: 'Find blocks containing a phrase.', inputSchema: { query: z.string() } }, async (a) => text(tools.searchDocument(a.query)))
-server.registerTool('document_changes', { description: 'Pending suggestions in the document.', inputSchema: {} }, async () => text(tools.listChanges()))
-server.registerTool(
-  'document_replace_block',
-  { description: 'Propose new content for one block (the complete block).', inputSchema: { block_id: z.string(), content: z.string(), reason } },
-  async (a) => text(tools.replaceBlock(a.block_id, a.content, a.reason)),
-)
-server.registerTool(
-  'document_edit_text',
-  { description: 'Propose replacing a phrase that occurs exactly once in a block.', inputSchema: { block_id: z.string(), old_text: z.string(), new_text: z.string(), reason } },
-  async (a) => text(tools.editText(a.block_id, a.old_text, a.new_text, a.reason)),
-)
-server.registerTool(
-  'document_insert_blocks',
-  { description: 'Propose new blocks after a block (null inserts at the top).', inputSchema: { after_block_id: z.string().nullable(), blocks: z.array(z.string()).min(1), reason } },
-  async (a) => text(tools.insertBlocks(a.after_block_id, a.blocks, a.reason)),
-)
-server.registerTool('document_delete_block', { description: 'Propose deleting a block.', inputSchema: { block_id: z.string(), reason } }, async (a) => text(tools.deleteBlock(a.block_id, a.reason)))
-server.registerTool(
-  'document_add_footnote',
-  { description: 'Attach a footnote to a phrase that occurs exactly once in a block. The note is listed at the end of the document. Use it for footnotes, citations or sources.', inputSchema: { block_id: z.string(), phrase: z.string(), note: z.string() } },
-  async (a) => text(tools.addFootnote(a.block_id, a.phrase, a.note)),
-)
-server.registerTool(
-  'document_withdraw',
-  { description: 'Take back suggestions you made, by change id.', inputSchema: { change_ids: z.array(z.string()).min(1) } },
-  async (a) => text(tools.withdrawChanges(a.change_ids)),
-)
+/** Registers a document tool; in library mode it takes the document id as `doc_id`. */
+function docTool<S extends z.ZodRawShape>(name: string, description: string, shape: S, run: (tools: DocTools, a: z.infer<z.ZodObject<S>>) => unknown): void {
+  server.registerTool(name, { description, inputSchema: { ...docIdShape, ...shape } }, (async (a: Record<string, unknown>) => {
+    try {
+      const tools = await docTools(onlyDoc ?? String(a.doc_id))
+      return text(run(tools, a as z.infer<z.ZodObject<S>>))
+    } catch (err) {
+      return failed(err)
+    }
+  }) as never)
+}
 
-void projectBlocks // the document is live: reads always reflect other people's edits
+if (!onlyDoc) {
+  server.registerTool('library_list', { description: 'Folders and documents in Stetpad that this connection may use, with their ids.', inputSchema: {} }, async () => {
+    try {
+      return text(await agentApi('/library'))
+    } catch (err) {
+      return failed(err)
+    }
+  })
+  server.registerTool('library_search', { description: 'Find documents containing a phrase. Returns ids, titles and a snippet.', inputSchema: { query: z.string() } }, async (a) => {
+    try {
+      return text(await agentApi('/search?q=' + encodeURIComponent(a.query)))
+    } catch (err) {
+      return failed(err)
+    }
+  })
+}
+docTool('document_outline', 'Headings and section sizes of the document.' + NOTE, {}, (t) => t.getOutline())
+docTool('document_read', 'Read blocks by id, by range (from/to), or the whole document when no argument is given.', { block_ids: z.array(z.string()).optional(), from: z.string().optional(), to: z.string().optional() }, (t, a) => t.readBlocks(a))
+docTool('document_search', 'Find blocks containing a phrase.', { query: z.string() }, (t, a) => t.searchDocument(a.query))
+docTool('document_changes', 'Pending suggestions in the document.', {}, (t) => t.listChanges())
+if (canEdit) {
+  docTool('document_replace_block', 'Propose new content for one block (the complete block).', { block_id: z.string(), content: z.string(), reason }, (t, a) => t.replaceBlock(a.block_id, a.content, a.reason))
+  docTool('document_edit_text', 'Propose replacing a phrase that occurs exactly once in a block.', { block_id: z.string(), old_text: z.string(), new_text: z.string(), reason }, (t, a) => t.editText(a.block_id, a.old_text, a.new_text, a.reason))
+  docTool('document_insert_blocks', 'Propose new blocks after a block (null inserts at the top).', { after_block_id: z.string().nullable(), blocks: z.array(z.string()).min(1), reason }, (t, a) => t.insertBlocks(a.after_block_id, a.blocks, a.reason))
+  docTool('document_delete_block', 'Propose deleting a block.', { block_id: z.string(), reason }, (t, a) => t.deleteBlock(a.block_id, a.reason))
+  docTool('document_add_footnote', 'Attach a footnote to a phrase that occurs exactly once in a block. The note is listed at the end of the document. Use it for footnotes, citations or sources.', { block_id: z.string(), phrase: z.string(), note: z.string() }, (t, a) => t.addFootnote(a.block_id, a.phrase, a.note))
+  docTool('document_withdraw', 'Take back suggestions you made, by change id.', { change_ids: z.array(z.string()).min(1) }, (t, a) => t.withdrawChanges(a.change_ids))
+}
+
 await server.connect(new StdioServerTransport())
 const stop = (): void => {
-  provider.destroy()
+  for (const o of open.values()) o.provider.destroy()
   process.exit(0)
 }
 process.on('SIGINT', stop)

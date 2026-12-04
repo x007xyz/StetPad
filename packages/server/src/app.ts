@@ -4,7 +4,7 @@ import { type CommentView, listComments, projectBlocks, } from '@stetpad/crdt'
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { WebSocketServer } from 'ws'
@@ -15,7 +15,7 @@ import { backupDatabase, backupDue } from './backup'
 import { collectAssets, referencedAssetIds } from './gc'
 import { Collab, } from './collab'
 import { docFromBlocks, pdfPageCount, renderPdfPage, } from './content'
-import { sqliteSql, Store, type FolderRow, type Sql, type User } from './db'
+import { sqliteSql, Store, type AgentScope, type DocRow, type FolderRow, type Sql, type User } from './db'
 import { ExternalAgents, parseStoredAgents, } from './external'
 import { generateText } from 'ai'
 import {
@@ -43,7 +43,7 @@ import { AI_MENTION, handleAiMention } from './mentions'
 import { ResumableUploads, } from './uploads'
 import { buildVtt, TRANSCRIBE_LIMIT, transcribeProviderOf, transcribeVideo, type TranscribeProvider, type Transcriber } from './transcribe'
 import type { Access, Env, RouteDeps } from './routes/context'
-import { registerFolderRoutes, registerSearchRoutes, registerTrashRoutes } from './routes/library'
+import { backfillSearchText, registerFolderRoutes, registerSearchRoutes, registerTrashRoutes } from './routes/library'
 import { registerModelRoutes } from './routes/models'
 import { registerTransferRoutes } from './routes/transfer'
 import { registerUploadRoutes } from './routes/uploads'
@@ -184,7 +184,16 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return token === localToken ? localUser : null
   }
 
+  /** Whether an agent token's scope covers a document. */
+  const inScope = (scope: AgentScope, doc: DocRow): boolean => !scope.folders || (!!doc.folder_id && scope.folders.includes(doc.folder_id))
+
   const collab = new Collab(store, async (token, documentId) => {
+    if (token.startsWith('agt_')) {
+      const agentUser = await store.userByAgentToken(token)
+      const doc = await store.getDoc(documentId)
+      if (!agentUser || !doc || doc.user_id !== agentUser.user.id || !inScope(agentUser.scope, doc)) return null
+      return { user: agentUser.user, readOnly: !agentUser.scope.canEdit }
+    }
     const user = await userByToken(token)
     const doc = await store.getDoc(documentId)
     return user && doc && doc.user_id === user.id ? { user, readOnly: false } : null
@@ -612,6 +621,35 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   api.delete('/clipper/tokens/:id', async (c) => {
     if (c.get('token').startsWith('clp_')) return c.json({ error: 'forbidden' }, 403)
     await store.deleteClipperToken(c.get('user').id, c.req.param('id'))
+    return c.json({ ok: true })
+  })
+
+  // --- external agent (MCP) tokens: managed from the app only
+  const connectionFile = join(config.dataDir, 'mcp-connection.json')
+  api.get('/agent-tokens', async (c) => {
+    if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
+    return c.json({
+      tokens: await store.listAgentTokens(c.get('user').id),
+      bridge: config.mcpCommand ? { ...config.mcpCommand, connectionFile } : null,
+    })
+  })
+  api.post('/agent-tokens', async (c) => {
+    if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
+    const body = await c.req.json<{ name?: unknown; folders?: unknown; canEdit?: unknown }>().catch(() => null)
+    if (!body || typeof body !== 'object') return c.json({ error: 'bad request' }, 400)
+    if (typeof body.name !== 'string' || !body.name.trim()) return c.json({ error: '请填写名称' }, 400)
+    let folders: string[] | null = null
+    if (body.folders !== null && body.folders !== undefined) {
+      if (!Array.isArray(body.folders) || !body.folders.every((f) => typeof f === 'string')) return c.json({ error: '文件夹格式不正确' }, 400)
+      const own = new Set((await store.listFolders(c.get('user').id)).map((f) => f.id))
+      folders = [...new Set(body.folders as string[])].filter((f) => own.has(f))
+      if (!folders.length) return c.json({ error: '请至少选择一个文件夹' }, 400)
+    }
+    return c.json(await store.createAgentToken(c.get('user').id, { name: body.name, folders, canEdit: body.canEdit !== false }))
+  })
+  api.delete('/agent-tokens/:id', async (c) => {
+    if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
+    await store.deleteAgentToken(c.get('user').id, c.req.param('id'))
     return c.json({ ok: true })
   })
 
@@ -1167,6 +1205,35 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   })
   api.post('/external-runs/:eid/cancel', (c) => c.json({ cancelled: external.cancel(c.req.param('eid')) }))
 
+  // --- the MCP bridge of an external agent: only what its token's scope covers. Mounted before /api.
+  const agentApi = new Hono<{ Variables: { agent: { user: User; scope: AgentScope } } }>()
+  agentApi.use('*', async (c, next) => {
+    const header = c.req.header('authorization') ?? ''
+    const found = await store.userByAgentToken(header.startsWith('Bearer ') ? header.slice(7) : '')
+    if (!found) return c.json({ error: 'unauthorized' }, 401)
+    c.set('agent', found)
+    await next()
+  })
+  agentApi.get('/library', async (c) => {
+    const { user, scope } = c.get('agent')
+    const docs = (await store.listDocs(user.id)).filter((d) => inScope(scope, d))
+    const folders = (await store.listFolders(user.id)).filter((f) => !scope.folders || scope.folders.includes(f.id))
+    return c.json({
+      canEdit: scope.canEdit,
+      folders: folders.map((f) => ({ id: f.id, name: f.name })),
+      docs: docs.map((d) => ({ id: d.id, title: d.title, folderId: d.folder_id, updatedAt: d.updated_at })),
+    })
+  })
+  agentApi.get('/search', async (c) => {
+    const { user, scope } = c.get('agent')
+    const q = (c.req.query('q') ?? '').trim()
+    if (!q) return c.json({ results: [] })
+    await backfillSearchText(store, user.id)
+    const allowed = new Set((await store.listDocs(user.id)).filter((d) => inScope(scope, d)).map((d) => d.id))
+    const hits = (await store.searchDocs(user.id, q)).filter((h) => allowed.has(h.id))
+    return c.json({ results: hits.slice(0, 20).map((h) => ({ id: h.id, title: h.title, folderId: h.folder_id, snippet: h.snippet })) })
+  })
+  app.route('/api/agent', agentApi)
   app.route('/api', api)
 
   // --- draw.io, self-hosted: a webapp folder served under /drawio/ (before the SPA catch-all below)
@@ -1209,6 +1276,14 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       resolve(s as HttpServer)
     })
   })
+  // Where agents' MCP bridges find this server; the port can differ between launches.
+  try {
+    mkdirSync(config.dataDir, { recursive: true })
+    writeFileSync(connectionFile + '.tmp', JSON.stringify({ url: `http://127.0.0.1:${port}` }))
+    renameSync(connectionFile + '.tmp', connectionFile)
+  } catch (err) {
+    console.error('writing the MCP connection file failed', err)
+  }
   http.on('upgrade', (req: IncomingMessage, socket, head) => {
     const host = req.headers.host ?? ''
     const url = new URL(req.url ?? '/', `http://${host || 'localhost'}`)

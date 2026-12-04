@@ -1176,8 +1176,11 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   api.post('/external-agents/:id/install', (c) => {
     if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
     const id = c.req.param('id')
-    if (!Adapters.installable(id)) return c.json({ error: '这个 Agent 不支持一键安装' }, 400)
-    adapters.install(id)
+    try {
+      adapters.install(id)
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400)
+    }
     return c.json(adapters.status(id))
   })
 

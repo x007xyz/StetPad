@@ -601,7 +601,7 @@ Object.assign(EXACT, {
   '一键安装': 'Install',
   '正在下载…': 'Downloading…',
   '这个 Agent 不支持一键安装': 'This agent can’t be installed in one click',
-  '这台电脑的系统不支持一键安装': 'One-click install doesn’t support this computer’s system',
+  '复制命令': 'Copy command',
   '下载的适配器不完整': 'The downloaded adapter is incomplete',
   '只支持 http 或 https 链接': 'Only http and https links are supported',
   '无法解析这个网址的域名': 'Couldn’t resolve the URL’s domain name',
@@ -612,7 +612,12 @@ Object.assign(EXACT, {
 })
 
 const PATTERNS: [RegExp, (...m: string[]) => string][] = [
-  [/^由 Stetpad 下载（(.+)）。首次使用前，请先在终端登录该 Agent，或设置它的 API 密钥。$/, (_, v) => `Downloaded by Stetpad (${v}). Before the first use, sign in to the agent in a terminal or set its API key.`],
+  [/^使用你安装的 (.+) (\S+)，适配器由 Stetpad 下载（(.+)）。首次使用前，请先在终端登录 (.+)。$/, (_, a, v, d, b) => `Uses your ${a} ${v}; Stetpad downloaded the adapter (${d}). Before the first use, sign in to ${b} in a terminal.`],
+  [/^下载约 (\d+) MB 的适配器，它会使用你安装的 (.+) (\S+)。$/, (_, n, a, v) => `Downloads an adapter of about ${n} MB; it uses your ${a} ${v}.`],
+  [/^你安装的 (.+) 版本是 (\S+)，需要 (\S+) 或更新。更新后重新打开设置。$/, (_, a, v, m) => `Your ${a} is version ${v === '未知' ? 'unknown' : v}; ${m} or newer is needed. Update it, then reopen Settings.`],
+  [/^请先安装官方的 (.+)，在终端登录一次，然后重新打开设置。$/, (_, a) => `Install the official ${a} first, sign in once in a terminal, then reopen Settings.`],
+  [/^请先安装官方的 (.+)$/, (_, a) => `Install the official ${a} first`],
+  [/^已安装的版本太旧，需要 (\S+) 或更新$/, (_, m) => `The installed version is too old; ${m} or newer is needed`],
   [/^下载 (.+) 失败（(\d+)）$/, (_, p, n) => `Couldn’t download ${p} (${n})`],
   [/^(.+) 校验失败$/, (_, p) => `${p} failed its integrity check`],
   [/^(.+) 缺少校验信息$/, (_, p) => `${p} has no integrity hash`],

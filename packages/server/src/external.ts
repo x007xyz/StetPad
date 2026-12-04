@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, mkdirSync, statSync } from 'node:fs'
-import { Adapters, type Launch } from './adapters'
+import { Adapters, type AdapterStatus, type Launch } from './adapters'
 import type { Collab } from './collab'
 
 /**
@@ -26,8 +26,9 @@ export interface AgentDef {
 const BUILT_IN: AgentDef[] = [
   { id: 'dsh', label: 'DSH', command: 'dsh', args: ['--profile', 'acp'] },
   { id: 'pi', label: 'Pi', command: 'pi-acp', args: [], install: 'npm install -g @earendil-works/pi-coding-agent pi-acp' },
-  { id: 'claude', label: 'Claude Code', command: 'claude-agent-acp', args: [], install: 'npm install -g @agentclientprotocol/claude-agent-acp' },
-  { id: 'codex', label: 'Codex', command: 'codex-acp', args: [], install: 'npm install -g @zed-industries/codex-acp' },
+  // Stetpad downloads these two adapters itself (see adapters.ts); one already on PATH works too.
+  { id: 'claude', label: 'Claude Code', command: 'claude-agent-acp', args: [] },
+  { id: 'codex', label: 'Codex', command: 'codex-acp', args: [] },
   { id: 'opencode', label: 'opencode', command: 'opencode', args: ['acp'], install: 'npm install -g opencode-ai' },
 ]
 const BUILT_IN_IDS = new Set(BUILT_IN.map((b) => b.id))
@@ -150,7 +151,7 @@ export class ExternalAgents {
   }
 
   /** Every agent the Settings page lists: the built-in ones and the user's own, installed or not. */
-  all(custom: AgentDef[] = []): { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string; download?: { version: string | null; installing: boolean; error?: string } }[] {
+  all(custom: AgentDef[] = []): { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string; download?: AdapterStatus }[] {
     return [...BUILT_IN, ...custom.filter((c) => !BUILT_IN_IDS.has(c.id))].map((a) => ({
       id: a.id,
       label: a.label,

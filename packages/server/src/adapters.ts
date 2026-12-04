@@ -1,66 +1,198 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { accessSync, chmodSync, constants, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, normalize, sep } from 'node:path'
 import { Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip } from 'node:zlib'
 
 /**
- * One-click ACP adapters: Stetpad downloads a pinned adapter from the npm registry into its
- * own data directory, so users need neither npm nor Node. Claude Code's adapter is plain
- * JavaScript run by Stetpad's own Node; Codex's is a native program run directly. Either way
- * nothing goes through a shell or an npm `.cmd` shim, which also makes them start on Windows.
- * Login stays with the user: the adapters use the agent's own account and keys.
+ * One-click ACP adapters. Claude Code and Codex don't speak ACP themselves, so Stetpad puts
+ * a small pinned adapter from the npm registry in its own data directory and runs it with its
+ * own Node: users need neither npm nor Node, and nothing goes through a shell or an npm `.cmd`
+ * shim. The adapter drives the agent the user installed (`CLAUDE_CODE_EXECUTABLE`,
+ * `CODEX_PATH`), so it uses that agent's version, login and settings. Stetpad never downloads
+ * the agent itself: without it, Settings says how to install the official one.
  */
 
-interface Pkg { name: string; version: string; /** Under node_modules; default: name. */ dir?: string }
+interface Pkg { name: string; version: string }
 interface AdapterSpec {
   version: string
-  packages: (platform: string) => Pkg[] | null
-  /** How to start it, relative to the install directory. */
-  entry: (platform: string) => { node: boolean; path: string[] }
+  /** Approximate download, MB. */
+  size: number
+  packages: Pkg[]
+  /** The adapter's entry, run as Node, relative to the install directory. */
+  entry: string[]
+  /** The agent the adapter drives: the user's own install. */
+  agent: {
+    label: string
+    command: string
+    /** Oldest version the adapter works with. */
+    min: string
+    /** Tells the adapter where the agent is. */
+    env: string
+    install: (platform: string) => string
+    update: string
+  }
 }
 
-const platformTag = (platform: string, arch: string): string | null =>
-  ['darwin', 'linux', 'win32'].includes(platform) && ['x64', 'arm64'].includes(arch) ? `${platform}-${arch}` : null
-
 // Exact versions with no further dependencies: updating means bumping these together.
+// The SDKs' platform packages (the agents' own native programs) are left out on purpose.
 export const ADAPTERS: Record<string, AdapterSpec> = {
   claude: {
     version: '0.114.0',
-    packages: (tag) => [
+    size: 25,
+    packages: [
       { name: '@agentclientprotocol/claude-agent-acp', version: '0.114.0' },
       { name: '@agentclientprotocol/sdk', version: '2.12.0' },
       { name: '@anthropic-ai/claude-agent-sdk', version: '0.3.333' },
-      { name: `@anthropic-ai/claude-agent-sdk-${tag}`, version: '0.3.333' },
       { name: 'zod', version: '4.6.7' },
       { name: 'diff', version: '9.0.0' },
     ],
-    entry: () => ({ node: true, path: ['node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js'] }),
+    entry: ['node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js'],
+    agent: {
+      label: 'Claude Code',
+      command: 'claude',
+      // Hands a session's MCP servers and settings over stdin (see the adapter's claude-cli.js).
+      min: '2.1.328',
+      env: 'CLAUDE_CODE_EXECUTABLE',
+      install: (platform) => (platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash'),
+      update: 'claude update',
+    },
   },
   codex: {
-    version: '0.16.0',
-    packages: (tag) => [{ name: `@zed-industries/codex-acp-${tag}`, version: '0.16.0', dir: 'codex-acp' }],
-    entry: (tag) => ({ node: false, path: ['node_modules', 'codex-acp', 'bin', tag.startsWith('win32') ? 'codex-acp.exe' : 'codex-acp'] }),
+    // Bundles all its JavaScript; it starts `codex app-server` from the user's Codex.
+    version: '2.13.0',
+    size: 3,
+    packages: [{ name: '@agentclientprotocol/codex-acp', version: '2.13.0' }],
+    entry: ['node_modules', '@agentclientprotocol', 'codex-acp', 'dist', 'index.js'],
+    agent: {
+      label: 'Codex',
+      command: 'codex',
+      // The Codex the adapter is built against.
+      min: '0.172.0',
+      env: 'CODEX_PATH',
+      install: () => 'npm install -g @openai/codex',
+      update: 'npm install -g @openai/codex@latest',
+    },
   },
 }
 
 export interface Launch { command: string; args: string[]; env: Record<string, string> }
-export interface AdapterStatus { version: string | null; installing: boolean; error?: string }
+/** The user's own agent that an adapter drives. */
+export interface AgentProgram { path: string; version: string | null }
+export interface AgentStatus {
+  /** Installed version; null when not found or the version can't be read. */
+  version: string | null
+  found: boolean
+  min: string
+  /** Found and new enough. */
+  ok: boolean
+  /** Command to copy when not ok: install the official agent, or update it. */
+  hint?: string
+}
+export interface AdapterStatus { version: string | null; size: number; installing: boolean; error?: string; agent: AgentStatus }
+
+const parseVersion = (v: string): number[] | null => {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(v)
+  return m ? m.slice(1).map(Number) : null
+}
+
+/** a >= b for x.y.z versions. */
+export function atLeast(a: string, b: string): boolean {
+  const x = parseVersion(a)
+  const y = parseVersion(b)
+  if (!x || !y) return false
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! > y[i]!
+  return true
+}
+
+const isFile = (p: string): boolean => {
+  try {
+    return statSync(p).isFile()
+  } catch {
+    return false
+  }
+}
+
+/** Looks `name` up on PATH like the shell would, without running one. */
+export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null {
+  const dirs = (env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : ':').filter(Boolean)
+  const exts = platform === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => e.toLowerCase()) : ['']
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const file = join(dir, name + ext)
+      if (!isFile(file)) continue
+      if (platform !== 'win32') {
+        try {
+          accessSync(file, constants.X_OK)
+        } catch {
+          continue
+        }
+      }
+      return file
+    }
+  }
+  return null
+}
+
+const versions = new Map<string, { stamp: string; version: string | null }>()
+
+/** `<program> --version`, cached until the file changes. */
+export function programVersion(path: string, platform: string = process.platform): string | null {
+  let stamp: string
+  try {
+    const st = statSync(path)
+    stamp = `${st.mtimeMs}:${st.size}`
+  } catch {
+    return null
+  }
+  const hit = versions.get(path)
+  if (hit?.stamp === stamp) return hit.version
+  const script = platform === 'win32' && /\.(cmd|bat)$/i.test(path)
+  // A .cmd shim only runs under cmd.exe; the path comes from PATH and the argument is fixed.
+  if (script && /["%]/.test(path)) return null
+  const out = script
+    ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${path}" --version"`], { encoding: 'utf8', timeout: 5000, windowsVerbatimArguments: true, windowsHide: true })
+    : spawnSync(path, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
+  const parsed = out.status === 0 ? parseVersion(String(out.stdout)) : null
+  const version = parsed ? parsed.join('.') : null
+  versions.set(path, { stamp, version })
+  return version
+}
+
+/** The user's installed agent for an adapter, from PATH. */
+export function findAgent(id: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): AgentProgram | null {
+  const spec = ADAPTERS[id]
+  if (!spec) return null
+  let path = findOnPath(spec.agent.command, env, platform)
+  // The Claude SDK spawns its CLI without a shell, so on Windows it needs the .exe behind npm's shim.
+  if (path && id === 'claude' && platform === 'win32' && !/\.exe$/i.test(path)) {
+    const exe = join(dirname(path), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+    path = isFile(exe) ? exe : null
+  }
+  return path ? { path, version: programVersion(path, platform) } : null
+}
 
 const REGISTRY = 'https://registry.npmjs.org'
 
 export class Adapters {
   private jobs = new Map<string, { promise: Promise<void>; error?: string }>()
 
+  private platform: string
+  private find: (id: string) => AgentProgram | null
+
   constructor(
     private root: string,
-    /** Runs JavaScript adapters: Electron's own binary as Node, or node in development. */
+    /** Runs the adapters: Electron's own binary as Node, or node in development. */
     private node: { command: string; env?: Record<string, string> },
     private fetchImpl: typeof fetch = fetch,
-    private platform: string = process.platform,
-    private arch: string = process.arch,
-  ) {}
+    /** `find` locates the user's agent; tests stub it. */
+    opts: { platform?: string; find?: (id: string) => AgentProgram | null } = {},
+  ) {
+    this.platform = opts.platform ?? process.platform
+    this.find = opts.find ?? ((id) => findAgent(id, process.env, this.platform))
+  }
 
   static installable(id: string): boolean {
     return id in ADAPTERS
@@ -74,25 +206,46 @@ export class Adapters {
     }
   }
 
-  status(id: string): AdapterStatus {
-    const job = this.jobs.get(id)
-    return { version: this.installed(id)?.version ?? null, installing: !!job && !job.error, ...(job?.error ? { error: job.error } : {}) }
+  /** The user's agent that the adapter drives, and whether it is new enough. */
+  agent(id: string): AgentStatus & { path: string | null } {
+    const spec = ADAPTERS[id]!.agent
+    const found = this.find(id)
+    const ok = !!found?.version && atLeast(found.version, spec.min)
+    return {
+      path: found?.path ?? null,
+      version: found?.version ?? null,
+      found: !!found,
+      min: spec.min,
+      ok,
+      ...(ok ? {} : { hint: found ? spec.update : spec.install(this.platform) }),
+    }
   }
 
-  /** How to start a downloaded adapter; null when it isn't installed. */
+  status(id: string): AdapterStatus {
+    const job = this.jobs.get(id)
+    const { path: _path, ...agent } = this.agent(id)
+    return { version: this.installed(id)?.version ?? null, size: ADAPTERS[id]!.size, installing: !!job && !job.error, ...(job?.error ? { error: job.error } : {}), agent }
+  }
+
+  /** How to start a downloaded adapter; null unless it and a recent enough agent are installed. */
   launch(id: string): Launch | null {
     const spec = ADAPTERS[id]
-    const tag = platformTag(this.platform, this.arch)
     const done = this.installed(id)
-    if (!spec || !tag || !done) return null
-    const entry = spec.entry(tag)
-    const file = join(this.root, id, done.version, ...entry.path)
+    if (!spec || !done) return null
+    const file = join(this.root, id, done.version, ...spec.entry)
     if (!existsSync(file)) return null
-    return entry.node ? { command: this.node.command, args: [file], env: { ...this.node.env } } : { command: file, args: [], env: {} }
+    const agent = this.agent(id)
+    if (!agent.ok || !agent.path) return null
+    return { command: this.node.command, args: [file], env: { ...this.node.env, [spec.agent.env]: agent.path } }
   }
 
   /** Starts a download in the background; `status` reports progress and errors. */
   install(id: string): void {
+    const spec = ADAPTERS[id]
+    if (!spec) throw new Error('这个 Agent 不支持一键安装')
+    const agent = this.agent(id)
+    if (!agent.found) throw new Error(`请先安装官方的 ${spec.agent.label}`)
+    if (!agent.ok) throw new Error(`已安装的版本太旧，需要 ${agent.min} 或更新`)
     const running = this.jobs.get(id)
     if (running && !running.error) return
     const job: { promise: Promise<void>; error?: string } = { promise: Promise.resolve() }
@@ -109,19 +262,14 @@ export class Adapters {
   }
 
   private async download(id: string): Promise<void> {
-    const spec = ADAPTERS[id]
-    const tag = platformTag(this.platform, this.arch)
-    if (!spec) throw new Error('这个 Agent 不支持一键安装')
-    if (!tag) throw new Error('这台电脑的系统不支持一键安装')
+    const spec = ADAPTERS[id]!
     const base = join(this.root, id)
     const staging = join(base, `${spec.version}.partial`)
     rmSync(staging, { recursive: true, force: true })
     mkdirSync(staging, { recursive: true })
     try {
-      for (const pkg of spec.packages(tag) ?? []) await this.fetchPackage(pkg, join(staging, 'node_modules', ...(pkg.dir ?? pkg.name).split('/')))
-      const entry = join(staging, ...spec.entry(tag).path)
-      if (!existsSync(entry)) throw new Error('下载的适配器不完整')
-      if (!spec.entry(tag).node && this.platform !== 'win32') chmodSync(entry, 0o755)
+      for (const pkg of spec.packages) await this.fetchPackage(pkg, join(staging, 'node_modules', ...pkg.name.split('/')))
+      if (!existsSync(join(staging, ...spec.entry))) throw new Error('下载的适配器不完整')
       const final = join(base, spec.version)
       rmSync(final, { recursive: true, force: true })
       renameSync(staging, final)

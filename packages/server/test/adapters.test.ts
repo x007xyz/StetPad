@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Adapters } from '../src/adapters'
+import { Adapters, atLeast, findAgent, type AgentProgram } from '../src/adapters'
 
 /** A minimal ustar archive; a PAX record carries names over 100 bytes. */
 function tgz(files: Record<string, string>, executable: string[] = []): Buffer {
@@ -61,49 +61,96 @@ describe('one-click ACP adapters', () => {
   afterEach(() => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
   })
+  const has = (programs: Record<string, AgentProgram | null>) => (id: string) => programs[id] ?? null
 
-  it('downloads the native Codex adapter, checks it and runs it directly', async () => {
+  it('downloads the Codex adapter and points it at the user’s own codex', async () => {
     const root = tmp()
     const long = `package/${'deep/'.repeat(25)}notes.txt`
-    const pkg = tgz({ 'package/bin/codex-acp': '#!/bin/sh\necho hi\n', 'package/../../evil.txt': 'no', [long]: 'kept' })
-    const adapters = new Adapters(root, { command: '/node' }, registry({ '@zed-industries/codex-acp-linux-x64': pkg }), 'linux', 'x64')
+    const pkg = tgz({ 'package/dist/index.js': '// codex-acp', 'package/../../evil.txt': 'no', [long]: 'kept' })
+    const adapters = new Adapters(root, { command: '/node' }, registry({ '@agentclientprotocol/codex-acp': pkg }), { platform: 'linux', find: has({ codex: { path: '/usr/bin/codex', version: '0.174.0' } }) })
     expect(adapters.launch('codex')).toBeNull()
     adapters.install('codex')
     expect(adapters.status('codex').installing).toBe(true)
     await adapters.settled('codex')
-    expect(adapters.status('codex')).toEqual({ version: '0.16.0', installing: false })
-    const launch = adapters.launch('codex')!
-    expect(launch.command).toBe(join(root, 'codex', '0.16.0', 'node_modules', 'codex-acp', 'bin', 'codex-acp'))
-    expect(launch.args).toEqual([])
-    if (process.platform !== 'win32') expect(statSync(launch.command).mode & 0o111).not.toBe(0)
+    expect(adapters.status('codex')).toEqual({ version: '2.13.0', size: 3, installing: false, agent: { version: '0.174.0', found: true, min: '0.172.0', ok: true } })
+    const pkgDir = join(root, 'codex', '2.13.0', 'node_modules', '@agentclientprotocol', 'codex-acp')
+    expect(adapters.launch('codex')).toEqual({ command: '/node', args: [join(pkgDir, 'dist', 'index.js')], env: { CODEX_PATH: '/usr/bin/codex' } })
     expect(existsSync(join(root, 'evil.txt'))).toBe(false)
-    expect(readFileSync(join(root, 'codex', '0.16.0', 'node_modules', 'codex-acp', ...long.split('/').slice(1)), 'utf8')).toBe('kept')
+    expect(readFileSync(join(pkgDir, ...long.split('/').slice(1)), 'utf8')).toBe('kept')
   })
 
-  it('runs the Claude Code adapter with Stetpad’s own Node', async () => {
+  it('downloads the Claude Code adapter without the SDK’s bundled CLI and uses the user’s claude', async () => {
     const root = tmp()
-    const names = ['@agentclientprotocol/claude-agent-acp', '@agentclientprotocol/sdk', '@anthropic-ai/claude-agent-sdk', '@anthropic-ai/claude-agent-sdk-darwin-arm64', 'zod', 'diff']
-    const packages = Object.fromEntries(names.map((n) => [n, tgz({ 'package/package.json': '{}', 'package/dist/index.js': `// ${n}`, 'package/claude': '#!/bin/sh\n' }, ['package/claude'])]))
-    const adapters = new Adapters(root, { command: '/Stetpad', env: { ELECTRON_RUN_AS_NODE: '1' } }, registry(packages), 'darwin', 'arm64')
+    const names = ['@agentclientprotocol/claude-agent-acp', '@agentclientprotocol/sdk', '@anthropic-ai/claude-agent-sdk', 'zod', 'diff']
+    const packages = Object.fromEntries(names.map((n) => [n, tgz({ 'package/package.json': '{}', 'package/dist/index.js': `// ${n}`, 'package/bin/run': '#!/bin/sh\n' }, ['package/bin/run'])]))
+    const fetched: string[] = []
+    const fetchSpy = (async (url: string) => {
+      fetched.push(url)
+      return registry(packages)(url)
+    }) as typeof fetch
+    const adapters = new Adapters(root, { command: '/Stetpad', env: { ELECTRON_RUN_AS_NODE: '1' } }, fetchSpy, { platform: 'darwin', find: has({ claude: { path: '/opt/homebrew/bin/claude', version: '2.1.336' } }) })
     adapters.install('claude')
     await adapters.settled('claude')
-    const launch = adapters.launch('claude')!
-    expect(launch).toEqual({ command: '/Stetpad', args: [join(root, 'claude', '0.114.0', 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js')], env: { ELECTRON_RUN_AS_NODE: '1' } })
-    const sdk = join(root, 'claude', '0.114.0', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-darwin-arm64')
+    const dir = join(root, 'claude', '0.114.0', 'node_modules')
+    expect(adapters.launch('claude')).toEqual({
+      command: '/Stetpad',
+      args: [join(dir, '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js')],
+      env: { ELECTRON_RUN_AS_NODE: '1', CLAUDE_CODE_EXECUTABLE: '/opt/homebrew/bin/claude' },
+    })
+    expect(fetched.some((u) => u.includes('claude-agent-sdk-'))).toBe(false)
     // Windows has no execute bit.
     if (process.platform !== 'win32') {
-      expect(statSync(join(sdk, 'claude')).mode & 0o111).not.toBe(0)
-      expect(statSync(join(sdk, 'package.json')).mode & 0o111).toBe(0)
+      expect(statSync(join(dir, 'zod', 'bin', 'run')).mode & 0o111).not.toBe(0)
+      expect(statSync(join(dir, 'zod', 'package.json')).mode & 0o111).toBe(0)
     }
+  })
+
+  it('asks for the official agent first, or a newer one, and only runs with a recent enough agent', async () => {
+    const root = tmp()
+    const programs: Record<string, AgentProgram | null> = {}
+    const adapters = new Adapters(root, { command: '/node' }, registry({ '@agentclientprotocol/codex-acp': tgz({ 'package/dist/index.js': '//' }) }), { platform: 'win32', find: has(programs) })
+    expect(() => adapters.install('claude')).toThrow('请先安装官方的 Claude Code')
+    expect(adapters.status('claude').agent).toEqual({ version: null, found: false, min: '2.1.328', ok: false, hint: 'irm https://claude.ai/install.ps1 | iex' })
+    programs.codex = { path: 'C:\\npm\\codex.cmd', version: '0.150.0' }
+    expect(() => adapters.install('codex')).toThrow('已安装的版本太旧，需要 0.172.0 或更新')
+    expect(adapters.status('codex').agent).toMatchObject({ found: true, ok: false, hint: 'npm install -g @openai/codex@latest' })
+    programs.codex = { path: 'C:\\npm\\codex.cmd', version: '0.172.0' }
+    adapters.install('codex')
+    await adapters.settled('codex')
+    expect(adapters.launch('codex')?.env).toEqual({ CODEX_PATH: 'C:\\npm\\codex.cmd' })
+    // Uninstalling Codex later turns the agent off rather than failing at start.
+    programs.codex = null
+    expect(adapters.launch('codex')).toBeNull()
   })
 
   it('refuses a download whose hash does not match and keeps nothing', async () => {
     const root = tmp()
-    const adapters = new Adapters(root, { command: '/node' }, registry({ '@zed-industries/codex-acp-linux-x64': tgz({ 'package/bin/codex-acp': 'x' }) }, true), 'linux', 'x64')
+    const adapters = new Adapters(root, { command: '/node' }, registry({ '@agentclientprotocol/codex-acp': tgz({ 'package/dist/index.js': 'x' }) }, true), { find: has({ codex: { path: '/bin/codex', version: '1.0.0' } }) })
     adapters.install('codex')
     await adapters.settled('codex')
-    expect(adapters.status('codex')).toMatchObject({ version: null, installing: false, error: '@zed-industries/codex-acp-linux-x64 校验失败' })
+    expect(adapters.status('codex')).toMatchObject({ version: null, installing: false, error: '@agentclientprotocol/codex-acp 校验失败' })
     expect(adapters.launch('codex')).toBeNull()
-    expect(existsSync(join(root, 'codex', '0.16.0.partial'))).toBe(false)
+    expect(existsSync(join(root, 'codex', '2.13.0.partial'))).toBe(false)
+  })
+
+  it('compares versions', () => {
+    expect(atLeast('2.1.336', '2.1.328')).toBe(true)
+    expect(atLeast('2.1.328', '2.1.328')).toBe(true)
+    expect(atLeast('2.1.99', '2.1.328')).toBe(false)
+    expect(atLeast('codex-cli 0.174.0', '0.172.0')).toBe(true)
+    expect(atLeast('garbage', '0.1.0')).toBe(false)
+  })
+
+  // Shell scripts stand in for the agents; Windows can't run them.
+  it.skipIf(process.platform === 'win32')('finds the user’s agent on PATH and reads its version', () => {
+    const bin = tmp()
+    writeFileSync(join(bin, 'codex'), '#!/bin/sh\necho "codex-cli 0.174.0"\n', { mode: 0o755 })
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho "2.1.336 (Claude Code)"\n', { mode: 0o644 })
+    const env = { PATH: `${tmp()}:${bin}` }
+    expect(findAgent('codex', env)).toEqual({ path: join(bin, 'codex'), version: '0.174.0' })
+    // Not executable: not an install.
+    expect(findAgent('claude', env)).toBeNull()
+    chmodSync(join(bin, 'claude'), 0o755)
+    expect(findAgent('claude', env)).toEqual({ path: join(bin, 'claude'), version: '2.1.336' })
   })
 })

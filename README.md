@@ -52,7 +52,7 @@
 
 ### 外部 Agent 与剪藏
 - MCP 服务：把文档的同一套工具提供给 Claude Code、Codex 等外部 Agent，它们的修改同样以修订出现。
-- ACP：在应用里直接调用本机的外部 Agent（Agent Client Protocol）。Claude Code 和 Codex 的适配器可以在「设置 → 外部 Agent」里一键安装：Stetpad 从 npm 下载固定版本、校验哈希后放进自己的数据目录（`adapters/`），不需要 npm 或 Node；登录仍在该 Agent 自己那里完成。
+- ACP：在应用里直接调用本机的外部 Agent（Agent Client Protocol）。Claude Code 和 Codex 本身不讲 ACP：先装好官方的 Claude Code（2.1.328 或更新）或 Codex（0.172.0 或更新）并登录，再在「设置 → 外部 Agent」里一键安装适配器。Stetpad 从 npm 下载固定版本的官方适配器（Claude Code 约 25 MB，Codex 约 3 MB），校验哈希后放进自己的数据目录（`adapters/`），用自带的 Node 运行，不需要 npm 或 Node。适配器驱动的是你装好的 `claude` / `codex`，用它们自己的版本、登录和设置；Stetpad 不下载 Agent 本身。
 - 浏览器剪藏插件：Chrome / Edge、Firefox、Safari，连接本机桌面客户端。
 
 ## 开源与订阅

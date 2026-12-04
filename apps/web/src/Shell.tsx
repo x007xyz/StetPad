@@ -79,7 +79,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, libraryA
   const [mobileOpen, setMobileOpen] = useState(false)
   const [settings, setSettings] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [toast, setToast] = useState<{ text: string; nonce: number; error?: boolean } | null>(null)
+  const [toast, setToast] = useState<{ text: string; nonce: number; error?: boolean; trash?: boolean } | null>(null)
   const [trashVersion, setTrashVersion] = useState(0)
   const [inboxCount, setInboxCount] = useState(0)
   const reloadVersion = useRef(0)
@@ -132,7 +132,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, libraryA
     setTrashVersion((v) => v + 1)
     await reload()
     if (d.id === activeId) go({ page: 'home' })
-    setToast({ text: `"${d.title}" 已移到回收站`, nonce: Date.now() })
+    setToast({ text: `"${d.title}" 已移到回收站`, nonce: Date.now(), trash: true })
   }, [reload, activeId])
   const openSearch = useCallback((): void => {
     setMobileOpen(false)
@@ -243,18 +243,18 @@ export function Shell({ session, activeId, activeFolderId, trashActive, libraryA
         )}
         {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
         <ConfirmHost />
-        {toast && <Toast key={toast.nonce} text={toast.text} error={toast.error} onClose={() => setToast(null)} />}
+        {toast && <Toast key={toast.nonce} text={toast.text} error={toast.error} trash={toast.trash} onClose={() => setToast(null)} />}
       </TooltipProvider>
     </WorkspaceCtx.Provider>
   )
 }
 
-/** A short notice at the bottom of the screen, with one follow-up action. */
-function Toast({ text, error, onClose }: { text: string; error?: boolean; onClose: () => void }) {
+/** A short notice at the bottom of the screen; a deletion notice links to the trash. */
+function Toast({ text, error, trash, onClose }: { text: string; error?: boolean; trash?: boolean; onClose: () => void }) {
   return (
     <div role={error ? 'alert' : 'status'} className="fixed bottom-4 left-1/2 z-[70] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-popover px-4 py-2 text-sm text-popover-foreground shadow-lg">
       <span className={cn('min-w-0', error ? 'break-words text-destructive' : 'truncate')}>{text}</span>
-      {!error && <button className="shrink-0 font-medium text-link hover:underline" onClick={() => { onClose(); go({ page: 'trash' }) }}>查看回收站</button>}
+      {trash && <button className="shrink-0 font-medium text-link hover:underline" onClick={() => { onClose(); go({ page: 'trash' }) }}>查看回收站</button>}
       <button className="shrink-0 text-muted-foreground hover:text-foreground" aria-label="关闭提示" onClick={onClose}>×</button>
     </div>
   )

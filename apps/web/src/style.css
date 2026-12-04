@@ -513,3 +513,10 @@ del { color: var(--del); background: var(--del-bg); border-radius: 2px; } ins { 
 
 /* Search: matched words. */
 mark { background: color-mix(in srgb, var(--warn) 35%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+
+.agent-connect { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.agent-connect fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+.agent-connect legend { font-size: 13px; margin-bottom: 4px; width: 100%; }
+.agent-connect label.inline { display: inline-flex; align-items: center; gap: 4px; }
+.agent-folders { display: flex; flex-wrap: wrap; gap: 4px 14px; width: 100%; padding-left: 18px; }
+.agent-snippet { font-size: 12px; white-space: pre-wrap; word-break: break-all; background: var(--muted-bg, rgba(127,127,127,.1)); padding: 8px; border-radius: 6px; margin: 0 0 6px; }

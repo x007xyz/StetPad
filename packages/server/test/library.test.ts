@@ -86,6 +86,7 @@ describe('library', () => {
     const list = await call('/library/clips?status=inbox')
     expect(list.body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
     expect(list.body.counts).toEqual({ inbox: 1, filed: 0, archived: 0 })
+    expect((await call('/library/counts')).body).toEqual({ inbox: 1, filed: 0, archived: 0 })
     expect((await call('/library/clips?q=striped')).body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
     expect((await call('/library/clips?q=africa')).body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
   })

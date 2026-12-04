@@ -108,6 +108,7 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
     })
     return c.json({ clips, counts: await store.clipCounts(userId) })
   })
+  api.get('/library/counts', async (c) => c.json(await store.clipCounts(c.get('user').id)))
   api.get('/library/lookup', async (c) => {
     const canonical = canonicalUrl(c.req.query('url') ?? '')
     if (!canonical) return c.json({ clip: null })

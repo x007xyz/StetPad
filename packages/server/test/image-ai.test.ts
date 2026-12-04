@@ -126,7 +126,7 @@ describe('editImageBytes', () => {
     expect(r.mime).toBe('image/png')
     expect(Array.from(r.data)).toEqual(Array.from(PNG))
     expect(r.usage).toEqual({ inputTokens: 7, outputTokens: 2 })
-    const content = (bodies[0]?.messages as { content: { type: string; text?: string; image_url?: { url: string } }[] }[])[0]!.content
+    const content = (bodies[0]!.messages as { content: { type: string; text?: string; image_url?: { url: string } }[] }[])[0]!.content
     expect(content[0]).toEqual({ type: 'text', text: 'make it blue' })
     expect(content[1]?.image_url?.url).toBe(`data:image/png;base64,${B64}`)
   })

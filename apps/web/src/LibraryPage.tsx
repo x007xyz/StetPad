@@ -152,7 +152,7 @@ export function LibraryPage() {
         </div>
       </header>
       <div className="flex min-h-0 flex-1">
-        <nav aria-label="资料分类" className="hidden w-52 shrink-0 overflow-auto border-r border-border px-2 py-3 md:block">
+        <nav aria-label="资料分类" className="w-36 shrink-0 overflow-auto border-r border-border px-2 py-3 md:w-52">
           {tabs.map((t) => (
             <button key={t.id} className={navBtn(!topic && !tag && filter === t.id)} onClick={() => pick(t.id)}>
               <span className="flex-1">{t.label}</span><span className="text-xs text-muted-foreground">{t.n}</span>

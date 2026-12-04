@@ -19,13 +19,13 @@
     "fetch:drawio": "node scripts/fetch-drawio.mjs"
   },
   "dependencies": {
-    "better-sqlite3": "^13.1.1",
+    "better-sqlite3": "^13.2.0",
     "pdfjs-dist": "^6.5.438",
-    "@napi-rs/canvas": "^1.1.1",
+    "@napi-rs/canvas": "^1.2.1",
     "electron-updater": "^6.6.2"
   },
   "devDependencies": {
-    "electron": "^45.3.2",
+    "electron": "^45.5.0",
     "electron-builder": "^26.18.0"
   },
   "build": {

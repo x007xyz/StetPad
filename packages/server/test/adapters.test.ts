@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Adapters, atLeast, findAgent, type AgentProgram } from '../src/adapters'
+import { Adapters, atLeast, findAgent, updateCommand, type AgentProgram } from '../src/adapters'
 
 /** A minimal ustar archive; a PAX record carries names over 100 bytes. */
 function tgz(files: Record<string, string>, executable: string[] = []): Buffer {
@@ -160,5 +160,14 @@ describe('one-click ACP adapters', () => {
     writeFileSync(join(appdata, 'npm', 'codex.cmd'), '')
     expect(findAgent('codex', { PATH: tmp(), APPDATA: appdata }, 'win32')?.path).toBe(join(appdata, 'npm', 'codex.cmd'))
     expect(findAgent('codex', { PATH: tmp(), APPDATA: appdata }, 'linux')).toBeNull()
+  })
+
+  it('updates the agent the way it was installed', () => {
+    expect(updateCommand('claude', '/opt/homebrew/Caskroom/claude-code/2.1.300/claude')).toBe('brew upgrade claude-code')
+    expect(updateCommand('codex', '/opt/homebrew/Cellar/codex/0.150.0/bin/codex')).toBe('brew upgrade codex')
+    expect(updateCommand('claude', 'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Packages\\x\\claude.exe')).toBe('winget upgrade Anthropic.ClaudeCode')
+    expect(updateCommand('claude', '/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe')).toBe('npm install -g @anthropic-ai/claude-code@latest')
+    expect(updateCommand('claude', '/home/me/.local/bin/claude')).toBe('claude update')
+    expect(updateCommand('codex', 'C:\\npm\\codex.cmd')).toBe('npm install -g @openai/codex@latest')
   })
 })

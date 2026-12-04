@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { accessSync, chmodSync, constants, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, normalize, sep } from 'node:path'
 import { Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -183,6 +183,19 @@ export function findAgent(id: string, env: NodeJS.ProcessEnv = process.env, plat
   return path ? { path, version: programVersion(path, platform) } : null
 }
 
+/** Updates the agent the way it was installed, so the new version is the one on PATH. */
+export function updateCommand(id: string, path: string): string {
+  let real = path
+  try {
+    real = realpathSync(path)
+  } catch {}
+  const p = real.replace(/\\/g, '/')
+  if (/\/(Cellar|Caskroom)\//.test(p)) return id === 'claude' ? 'brew upgrade claude-code' : 'brew upgrade codex'
+  if (/\/WinGet\//i.test(p)) return id === 'claude' ? 'winget upgrade Anthropic.ClaudeCode' : 'winget upgrade OpenAI.Codex'
+  if (p.includes('/node_modules/')) return id === 'claude' ? 'npm install -g @anthropic-ai/claude-code@latest' : 'npm install -g @openai/codex@latest'
+  return ADAPTERS[id]!.agent.update
+}
+
 const REGISTRY = 'https://registry.npmjs.org'
 
 export class Adapters {
@@ -226,7 +239,7 @@ export class Adapters {
       found: !!found,
       min: spec.min,
       ok,
-      ...(ok ? {} : { hint: found ? spec.update : spec.install(this.platform) }),
+      ...(ok ? {} : { hint: found ? updateCommand(id, found.path) : spec.install(this.platform) }),
     }
   }
 

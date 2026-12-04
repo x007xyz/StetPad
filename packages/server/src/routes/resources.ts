@@ -1,5 +1,5 @@
 import { MAX_IMPORT_BLOCKS } from '@stetpad/clip'
-import { blocks as yBlocks, insertBlock, newBlockId, projectBlocks } from '@stetpad/crdt'
+import { blocks as yBlocks, content as yContent, insertBlock, newBlockId, projectBlocks } from '@stetpad/crdt'
 import { generateText } from 'ai'
 import * as Y from 'yjs'
 import { newAssetId } from '../assets'
@@ -149,23 +149,30 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
     if (existing && existing.id !== replace) return c.json({ error: 'duplicate', clip: existing }, 409)
     if (replace && !existing) return notFound(c)
 
-    const ydoc = docFromBlocks(clean)
     const title = str(body.title, 200) || url
     const meta = {
-      url, canonicalUrl: existing ? `pending:${newAssetId()}` : canonical,
+      url, canonicalUrl: canonical,
       siteName: str(body.siteName, 120), author: str(body.author, 120), publishedAt: str(body.publishedAt, 40),
       summary: str(body.summary, 2000), processing: str(body.processing, 40), topicId,
     }
-    const id = await store.createClip(user.id, title, Y.encodeStateAsUpdate(ydoc), docPlainText(ydoc), meta)
+    let id: string
+    if (existing) {
+      // Overwrite in place, so links to the clip and its note, topic, status, tags and uses all stay.
+      id = existing.id
+      await collab.withDoc(id, (doc) => doc.transact(() => {
+        const frag = yContent(doc)
+        frag.delete(0, frag.length)
+        clean.forEach((b, i) => insertBlock(doc, i, newBlockId(), '', b.type, b.attrs, b.delta))
+      }))
+      await store.replaceClipPage(id, title, meta)
+    } else {
+      const ydoc = docFromBlocks(clean)
+      id = await store.createClip(user.id, title, Y.encodeStateAsUpdate(ydoc), docPlainText(ydoc), meta)
+      if (tags.length) await store.setClipTags(user.id, id, tags)
+    }
     for (const b of clean) {
       const src = b.type === 'image' ? b.attrs.src : undefined
       if (typeof src === 'string' && FILE_SRC.test(src)) await store.claimAsset(src.slice('/files/'.length), pendingClipOwner(user.id), id)
-    }
-    if (existing) {
-      await store.moveClipMeta(existing.id, id)
-      await purgeDoc(existing.id)
-    } else if (tags.length) {
-      await store.setClipTags(user.id, id, tags)
     }
     const saved = await store.getClip(user.id, id)
     return c.json({ clip: saved, replaced: existing?.id ?? null, omittedBlockCount: Math.max(0, body.blocks.length - MAX_IMPORT_BLOCKS) })

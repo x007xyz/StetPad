@@ -51,7 +51,8 @@ async function prepareClip(source: ClipSource, opts: ProcessOptions): Promise<Pr
     return {
       ...prepared,
       title: out.title || source.title,
-      blocks: out.blocks.length ? out.blocks : blocks,
+      // An introduction alone leaves the body as clipped, so long pages are not cut to the AI's block cap.
+      blocks: opts.body !== 'original' && out.blocks.length ? out.blocks : blocks,
       summary: out.summary,
       processing: opts.body === 'translate' ? `translate:${opts.lang ?? ''}` : opts.body,
     }

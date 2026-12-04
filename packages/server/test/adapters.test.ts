@@ -75,7 +75,7 @@ describe('one-click ACP adapters', () => {
     const launch = adapters.launch('codex')!
     expect(launch.command).toBe(join(root, 'codex', '0.16.0', 'node_modules', 'codex-acp', 'bin', 'codex-acp'))
     expect(launch.args).toEqual([])
-    expect(statSync(launch.command).mode & 0o111).not.toBe(0)
+    if (process.platform !== 'win32') expect(statSync(launch.command).mode & 0o111).not.toBe(0)
     expect(existsSync(join(root, 'evil.txt'))).toBe(false)
     expect(readFileSync(join(root, 'codex', '0.16.0', 'node_modules', 'codex-acp', ...long.split('/').slice(1)), 'utf8')).toBe('kept')
   })
@@ -90,8 +90,11 @@ describe('one-click ACP adapters', () => {
     const launch = adapters.launch('claude')!
     expect(launch).toEqual({ command: '/Stetpad', args: [join(root, 'claude', '0.114.0', 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js')], env: { ELECTRON_RUN_AS_NODE: '1' } })
     const sdk = join(root, 'claude', '0.114.0', 'node_modules', '@anthropic-ai', 'claude-agent-sdk-darwin-arm64')
-    expect(statSync(join(sdk, 'claude')).mode & 0o111).not.toBe(0)
-    expect(statSync(join(sdk, 'package.json')).mode & 0o111).toBe(0)
+    // Windows has no execute bit.
+    if (process.platform !== 'win32') {
+      expect(statSync(join(sdk, 'claude')).mode & 0o111).not.toBe(0)
+      expect(statSync(join(sdk, 'package.json')).mode & 0o111).toBe(0)
+    }
   })
 
   it('refuses a download whose hash does not match and keeps nothing', async () => {

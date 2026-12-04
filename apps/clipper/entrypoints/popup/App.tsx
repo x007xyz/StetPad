@@ -358,7 +358,7 @@ export function App() {
         prepared: {
           title: title.trim() || ready.title,
           blocks: ready.blocks,
-          summary: summary.trim() || undefined,
+          summary: wantSummary ? summary.trim() || undefined : undefined,
           processing: ready.processing,
         },
         topicId: topicId || undefined,

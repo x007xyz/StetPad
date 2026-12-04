@@ -439,21 +439,12 @@ export class Store {
     else for (const [q, p] of steps) await this.sql.run(q, p)
     return id
   }
-  /**
-   * Replaces a clip's page with a new one (`newId`, made by createClip under a placeholder url), keeping the
-   * old clip's note, topic, status, tags and uses. The old document is left for the caller to purge.
-   */
-  async moveClipMeta(oldId: string, newId: string): Promise<void> {
-    const old = await this.one<{ note: string; status: string; topic_id: string | null; canonical_url: string }>('select note, status, topic_id, canonical_url from clip_meta where doc_id = ?', [oldId])
-    if (!old) return
-    const steps: [string, unknown[]][] = [
-      ['update clip_meta set canonical_url = ? where doc_id = ?', [`replaced:${oldId}`, oldId]],
-      ['update clip_meta set canonical_url = ?, note = ?, status = ?, topic_id = ? where doc_id = ?', [old.canonical_url, old.note, old.status, old.topic_id, newId]],
-      ['update clip_tags set doc_id = ? where doc_id = ?', [newId, oldId]],
-      ['update clip_uses set clip_id = ? where clip_id = ?', [newId, oldId]],
-    ]
-    if (this.sql.batch) await this.sql.batch(steps)
-    else for (const [q, p] of steps) await this.sql.run(q, p)
+  /** A re-clip of the same page: new title and page details. Note, topic, status and tags stay. */
+  async replaceClipPage(id: string, title: string, meta: ClipMeta): Promise<void> {
+    const now = this.now()
+    await this.sql.run('update documents set title = ?, updated_at = ? where id = ?', [title, now, id])
+    await this.sql.run('update clip_meta set url = ?, site_name = ?, author = ?, published_at = ?, summary = ?, processing = ?, clipped_at = ? where doc_id = ?',
+      [meta.url, meta.siteName ?? '', meta.author ?? '', meta.publishedAt ?? '', meta.summary ?? '', meta.processing ?? '', now, id])
   }
   async getClip(userId: string, id: string): Promise<ClipRow | null> {
     const r = await this.one<Omit<ClipRow, 'tags'> & { tag_list: string }>(

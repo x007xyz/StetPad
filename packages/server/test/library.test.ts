@@ -109,9 +109,7 @@ describe('library', () => {
     const replaced = await save('https://zoo.test/zebra', 'Zebra again', [para('Zebras have black and white stripes.')], { replace: clipId })
     expect(replaced.status).toBe(200)
     expect(replaced.body.replaced).toBe(clipId)
-    expect(replaced.body.clip).toMatchObject({ title: 'Zebra again', note: 'my note', tags: ['africa', 'animals'], canonical_url: 'https://zoo.test/zebra' })
-    expect((await call(`/library/clips/${clipId}`)).status).toBe(404)
-    clipId = replaced.body.clip.id
+    expect(replaced.body.clip).toMatchObject({ id: clipId, title: 'Zebra again', note: 'my note', tags: ['africa', 'animals'], canonical_url: 'https://zoo.test/zebra' })
     expect((await call(`/library/clips/${clipId}`)).body.blocks.map((b: { delta: { insert: string }[] }) => b.delta[0]!.insert)).toEqual(['Zebras have black and white stripes.'])
   })
 

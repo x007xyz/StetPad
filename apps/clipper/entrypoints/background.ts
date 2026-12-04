@@ -78,7 +78,8 @@ async function storeClip(req: SaveClipRequest): Promise<SaveClipResult> {
       tags: req.tags,
       ...(req.replace ? { replace: req.replace } : {}),
     })
-    if (req.note.trim()) await patchClip(p, saved.clip.id, { note: req.note.trim() })
+    // An overwrite keeps the note already written in Stetpad.
+    if (req.note.trim() && !(saved.replaced && saved.clip.note)) await patchClip(p, saved.clip.id, { note: req.note.trim() })
     return { ok: true, ...saved, baseUrl: p.baseUrl }
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {

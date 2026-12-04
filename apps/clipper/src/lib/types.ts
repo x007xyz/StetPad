@@ -55,6 +55,7 @@ export interface LibraryClip {
   status: 'inbox' | 'filed' | 'archived'
   topic_id: string | null
   tags: string[]
+  note?: string
   created_at: number
 }
 

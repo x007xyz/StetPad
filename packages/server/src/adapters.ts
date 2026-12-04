@@ -117,7 +117,7 @@ const isFile = (p: string): boolean => {
 
 /** Looks `name` up on PATH like the shell would, without running one. */
 export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null {
-  const dirs = (env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : ':').filter(Boolean)
+  const dirs = (env[pathKey(env)] ?? '').split(platform === 'win32' ? ';' : ':').filter(Boolean)
   const exts = platform === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => e.toLowerCase()) : ['']
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -139,7 +139,7 @@ export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env, p
 const versions = new Map<string, { stamp: string; version: string | null }>()
 
 /** `<program> --version`, cached until the file changes. */
-export function programVersion(path: string, platform: string = process.platform): string | null {
+export function programVersion(path: string, platform: string = process.platform, env: NodeJS.ProcessEnv = process.env): string | null {
   let stamp: string
   try {
     const st = statSync(path)
@@ -153,34 +153,39 @@ export function programVersion(path: string, platform: string = process.platform
   // A .cmd shim only runs under cmd.exe; the path comes from PATH and the argument is fixed.
   if (script && /["%]/.test(path)) return null
   const out = script
-    ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${path}" --version"`], { encoding: 'utf8', timeout: 5000, windowsVerbatimArguments: true, windowsHide: true })
-    : spawnSync(path, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
+    ? spawnSync(env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${path}" --version"`], { env, encoding: 'utf8', timeout: 5000, windowsVerbatimArguments: true, windowsHide: true })
+    : spawnSync(path, ['--version'], { env, encoding: 'utf8', timeout: 5000, windowsHide: true })
   const parsed = out.status === 0 ? parseVersion(String(out.stdout)) : null
   const version = parsed ? parsed.join('.') : null
   versions.set(path, { stamp, version })
   return version
 }
 
+const pathKey = (env: NodeJS.ProcessEnv): string => Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+
 /**
- * Where the installers in `install` put the agent on Windows. A running app keeps the PATH
- * it started with, so it would not see a directory the installer has just added.
+ * PATH plus where the installers in `install` (and Node, which npm's shims run) go on Windows.
+ * A running app keeps the PATH it started with, so it would not see a directory added since.
  */
-function windowsInstallDirs(env: NodeJS.ProcessEnv): string[] {
-  return [env.USERPROFILE && join(env.USERPROFILE, '.local', 'bin'), env.APPDATA && join(env.APPDATA, 'npm')].filter((d): d is string => !!d)
+export function agentEnv(env: NodeJS.ProcessEnv, platform: string): NodeJS.ProcessEnv {
+  if (platform !== 'win32') return env
+  const key = pathKey(env)
+  const dirs = [env.USERPROFILE && join(env.USERPROFILE, '.local', 'bin'), env.APPDATA && join(env.APPDATA, 'npm'), env.ProgramFiles && join(env.ProgramFiles, 'nodejs')]
+  return { ...env, [key]: [env[key] ?? '', ...dirs].filter(Boolean).join(';') }
 }
 
 /** The user's installed agent for an adapter, from PATH. */
 export function findAgent(id: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): AgentProgram | null {
   const spec = ADAPTERS[id]
   if (!spec) return null
-  if (platform === 'win32') env = { ...env, PATH: [env.PATH ?? env.Path ?? '', ...windowsInstallDirs(env)].filter(Boolean).join(';') }
+  env = agentEnv(env, platform)
   let path = findOnPath(spec.agent.command, env, platform)
   // The Claude SDK spawns its CLI without a shell, so on Windows it needs the .exe behind npm's shim.
   if (path && id === 'claude' && platform === 'win32' && !/\.exe$/i.test(path)) {
     const exe = join(dirname(path), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
     path = isFile(exe) ? exe : null
   }
-  return path ? { path, version: programVersion(path, platform) } : null
+  return path ? { path, version: programVersion(path, platform, env) } : null
 }
 
 /** Updates the agent the way it was installed, so the new version is the one on PATH. */
@@ -258,7 +263,9 @@ export class Adapters {
     if (!existsSync(file)) return null
     const agent = this.agent(id)
     if (!agent.ok || !agent.path) return null
-    return { command: this.node.command, args: [file], env: { ...this.node.env, [spec.agent.env]: agent.path } }
+    // npm's Windows shim runs Node, which may have been installed after Stetpad started.
+    const path = this.platform === 'win32' ? { [pathKey(process.env)]: agentEnv(process.env, 'win32')[pathKey(process.env)]! } : {}
+    return { command: this.node.command, args: [file], env: { ...this.node.env, ...path, [spec.agent.env]: agent.path } }
   }
 
   /** Starts a download in the background; `status` reports progress and errors. */

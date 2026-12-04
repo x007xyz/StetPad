@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Adapters, atLeast, findAgent, updateCommand, type AgentProgram } from '../src/adapters'
+import { Adapters, agentEnv, atLeast, findAgent, updateCommand, type AgentProgram } from '../src/adapters'
 
 /** A minimal ustar archive; a PAX record carries names over 100 bytes. */
 function tgz(files: Record<string, string>, executable: string[] = []): Buffer {
@@ -117,7 +117,7 @@ describe('one-click ACP adapters', () => {
     programs.codex = { path: 'C:\\npm\\codex.cmd', version: '0.172.0' }
     adapters.install('codex')
     await adapters.settled('codex')
-    expect(adapters.launch('codex')?.env).toEqual({ CODEX_PATH: 'C:\\npm\\codex.cmd' })
+    expect(adapters.launch('codex')?.env).toMatchObject({ CODEX_PATH: 'C:\\npm\\codex.cmd' })
     // Uninstalling Codex later turns the agent off rather than failing at start.
     programs.codex = null
     expect(adapters.launch('codex')).toBeNull()
@@ -160,6 +160,7 @@ describe('one-click ACP adapters', () => {
     writeFileSync(join(appdata, 'npm', 'codex.cmd'), '')
     expect(findAgent('codex', { PATH: tmp(), APPDATA: appdata }, 'win32')?.path).toBe(join(appdata, 'npm', 'codex.cmd'))
     expect(findAgent('codex', { PATH: tmp(), APPDATA: appdata }, 'linux')).toBeNull()
+    expect(agentEnv({ Path: 'C:\\bin', ProgramFiles: 'C:\\PF' }, 'win32')).toEqual({ Path: `C:\\bin;${join('C:\\PF', 'nodejs')}`, ProgramFiles: 'C:\\PF' })
   })
 
   it('updates the agent the way it was installed', () => {

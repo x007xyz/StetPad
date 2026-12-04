@@ -178,7 +178,13 @@ export default defineBackground(() => {
           }
           // The menu saves the original page; AI processing and overwrites need the popup.
           const prepared = await prepareClip(source, { body: 'original', summary: false })
-          const result = await storeClip({ source, prepared, topicId: prefs.topicId, tags: [], note: '' })
+          const save = { source, prepared, topicId: prefs.topicId || undefined, tags: [], note: '' }
+          const result = await storeClip(save).catch(async (err) => {
+            // The last-used topic was deleted: save to the inbox instead.
+            if (!(err instanceof ApiError && err.status === 404 && save.topicId)) throw err
+            await savePrefs({ topicId: '' })
+            return storeClip({ ...save, topicId: undefined })
+          })
           if (!result.ok) flashBadge('!', '#a15c00', `资料库里已有这个网页：${result.duplicate.title}。要覆盖请从插件弹窗剪藏。`)
           else if (result.omittedBlockCount) flashBadge('!', '#a15c00', clipOverflowNotice(result.omittedBlockCount))
           else flashBadge('✓', '#2b8a3e')

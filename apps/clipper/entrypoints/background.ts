@@ -1,19 +1,11 @@
-import { buildSourceHeaderBlocks, collectImageUrls, MAX_IMPORT_BLOCKS, type Block } from '@stetpad/clip'
+import { collectImageUrls } from '@stetpad/clip'
 import { browser } from 'wxt/browser'
-import {
-  appendClipDoc,
-  createClipDoc,
-  createEmptyDoc,
-  exchangePair,
-  resolveProfile,
-  startDocAiRun,
-  startFolderAiRun,
-} from '../src/lib/api'
+import { ApiError, exchangePair, isUnauthorized, patchClip, processClip, resolveProfile, saveClip } from '../src/lib/api'
 import { clipOverflowNotice } from '../src/lib/i18n'
 import { localizeBlockImages } from '../src/lib/images'
 import { extractActiveTab } from '../src/lib/inject'
-import { getPendingPair, getPrefs, getProfiles, savePrefs, saveProfile, setPendingPair } from '../src/lib/storage'
-import type { ClipExecutionRequest, ClipExecutionResult } from '../src/lib/types'
+import { getPendingPair, getPrefs, getProfiles, removeProfile, savePrefs, saveProfile, setPendingPair } from '../src/lib/storage'
+import type { ClipperProfile, ClipSource, LibraryClip, PreparedClip, ProcessOptions, SaveClipRequest, SaveClipResult } from '../src/lib/types'
 
 const MENU_SELECTION = 'stetpad-clip-selection'
 const MENU_PAGE = 'stetpad-clip-page'
@@ -31,180 +23,69 @@ function flashBadge(text: string, color: string, notice?: string): void {
   }, 3500)
 }
 
-function nowLabel(): string {
-  const d = new Date()
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+async function profile(): Promise<ClipperProfile> {
+  const raw = (await getProfiles()).local
+  if (!raw) throw new Error('尚未连接到 Stetpad，请先在插件中完成配对')
+  return resolveProfile(raw)
 }
 
-async function executeClip(req: ClipExecutionRequest): Promise<ClipExecutionResult> {
-  const profiles = await getProfiles()
-  const rawProfile = profiles[req.profileId]
-  if (!rawProfile) throw new Error('尚未连接到 Stetpad，请先在插件中完成配对')
-  const profile = await resolveProfile(rawProfile)
+/** A revoked token is useless: forget it so the popup asks to pair again. */
+async function forgetIfUnauthorized(err: unknown): Promise<void> {
+  if (isUnauthorized(err)) await removeProfile('local')
+}
 
-  await savePrefs({
-    activeProfile: req.profileId,
-    workflow: req.workflow,
-    folderId: req.folderId ?? '',
-    docId: req.docId ?? '',
-    localizeImages: req.localizeImages,
-    asSuggestion: req.asSuggestion,
-    ...(req.aiScope ? { aiScope: req.aiScope } : {}),
-    ...(req.modelId ? { modelId: req.modelId } : {}),
-  })
-
-  if (req.workflow === 'ai') {
-    const instruction = req.aiInstruction?.trim()
-    if (!instruction) throw new Error('请填写 AI 处理指令')
-    const header = `标题：${req.title}\n来源：${req.url}${req.author ? `\n作者：${req.author}` : ''}${req.note.trim() ? `\n批注：${req.note.trim()}` : ''}`
-    const context = [
-      {
-        kind: 'clip',
-        label: req.title.slice(0, 120),
-        url: req.url,
-        text: `${header}\n\n${req.markdown}`,
-        blockIds: [],
-      },
-    ]
-    if (req.aiScope === 'folder') {
-      if (!req.folderId) throw new Error('请选择目标资料夹')
-      const res = await startFolderAiRun(profile, req.folderId, {
-        instruction,
-        modelId: req.modelId || undefined,
-        context,
-      })
-      return {
-        ok: true,
-        folderId: req.folderId,
-        runId: res.runId,
-        uploadedImages: 0,
-        skippedImages: 0,
-        workflow: 'ai',
-        mode: profile.mode,
-        baseUrl: profile.baseUrl,
-      }
-    }
-    if (!req.docId) throw new Error('请选择目标文档')
-    const res = await startDocAiRun(profile, req.docId, {
-      instruction,
-      modelId: req.modelId || undefined,
-      context,
-    })
-    return {
-      ok: true,
-      docId: req.docId,
-      runId: res.runId,
-      uploadedImages: 0,
-      skippedImages: 0,
-      workflow: 'ai',
-      mode: profile.mode,
-      baseUrl: profile.baseUrl,
-    }
-  }
-
-  const headerBlocks = buildSourceHeaderBlocks({
-    url: req.url,
-    title: req.title,
-    author: req.author,
-    siteName: req.siteName,
-    publishedAt: req.publishedAt,
-    clippedAt: nowLabel(),
-    note: req.note,
-  })
-  const omittedBlockCount = Math.max(0, headerBlocks.length + req.blocks.length - MAX_IMPORT_BLOCKS)
-  const combined: Block[] = [...headerBlocks, ...req.blocks.slice(0, MAX_IMPORT_BLOCKS - headerBlocks.length)]
-  const hasExternalImages = req.localizeImages && collectImageUrls(combined).length > 0
-
-  if (req.workflow === 'append') {
-    if (!req.docId) throw new Error('请选择要追加的目标文档')
-    let finalBlocks = combined
-    let uploadedImages = 0
-    let skippedImages = 0
-    if (hasExternalImages) {
-      const loc = await localizeBlockImages(combined, { tabId: req.tabId, docId: req.docId, profile })
-      finalBlocks = loc.blocks
-      uploadedImages = loc.uploadedImages
-      skippedImages = loc.skippedImages
-    }
-    const res = await appendClipDoc(profile, req.docId, {
-      blocks: finalBlocks,
-      asSuggestion: req.asSuggestion,
-      author: '网页剪藏',
-      reason: `剪藏自 ${req.siteName || req.url}`.slice(0, 120),
-    })
-    return {
-      ok: true,
-      docId: req.docId,
-      changeId: res.changeId,
-      uploadedImages,
-      skippedImages,
-      omittedBlockCount,
-      workflow: 'append',
-      mode: profile.mode,
-      baseUrl: profile.baseUrl,
-    }
-  }
-
-  // workflow === 'create'
-  let docId: string
+/** Copies the page's images into Stetpad, then runs the AI processing the user asked for. AI failures keep the original. */
+async function prepareClip(source: ClipSource, opts: ProcessOptions): Promise<PreparedClip> {
+  const p = await profile()
+  let blocks = source.blocks
   let uploadedImages = 0
   let skippedImages = 0
-
-  if (hasExternalImages) {
-    const empty = await createEmptyDoc(profile, {
-      title: req.title,
-      folderId: req.folderId || undefined,
-    })
-    docId = empty.id
-    const loc = await localizeBlockImages(combined, { tabId: req.tabId, docId, profile })
-    uploadedImages = loc.uploadedImages
-    skippedImages = loc.skippedImages
-    await appendClipDoc(profile, docId, {
-      blocks: loc.blocks,
-      asSuggestion: false,
-      author: '网页剪藏',
-      reason: '新建剪藏文档',
-    })
-  } else {
-    const created = await createClipDoc(profile, {
-      title: req.title,
-      blocks: combined,
-      folderId: req.folderId || undefined,
-    })
-    docId = created.id
+  if (source.localizeImages && collectImageUrls(blocks).length > 0) {
+    const loc = await localizeBlockImages(blocks, { tabId: source.tabId, profile: p })
+    ;({ blocks, uploadedImages, skippedImages } = loc)
   }
-
-  // The document already exists, so an AI launch failure must not fail the clip.
-  let runId: string | undefined
-  let aiError: string | undefined
-  if (req.runAiAfterCreate) {
-    try {
-      const run = await startDocAiRun(profile, docId, {
-        instruction:
-          req.aiInstruction?.trim() ||
-          '请通读这篇剪藏内容，在文首用一段 callout 或列表提炼核心要点摘要（以修订形式插入），并顺手修正明显的网页抓取断句错误，保持原意不变。',
-        modelId: req.modelId || undefined,
-        context: [],
-      })
-      runId = run.runId
-    } catch (err) {
-      aiError = err instanceof Error ? err.message : String(err)
+  const prepared: PreparedClip = { title: source.title, blocks, processing: 'original', uploadedImages, skippedImages }
+  if (opts.body === 'original' && !opts.summary) return prepared
+  try {
+    const out = await processClip(p, { ...opts, title: source.title, blocks })
+    return {
+      ...prepared,
+      title: out.title || source.title,
+      blocks: out.blocks.length ? out.blocks : blocks,
+      summary: out.summary,
+      processing: opts.body === 'translate' ? `translate:${opts.lang ?? ''}` : opts.body,
     }
+  } catch (err) {
+    if (isUnauthorized(err)) throw err
+    return { ...prepared, aiError: err instanceof Error ? err.message : String(err) }
   }
+}
 
-  return {
-    ok: true,
-    docId,
-    folderId: req.folderId || undefined,
-    runId,
-    aiError,
-    uploadedImages,
-    skippedImages,
-    omittedBlockCount,
-    workflow: 'create',
-    mode: profile.mode,
-    baseUrl: profile.baseUrl,
+async function storeClip(req: SaveClipRequest): Promise<SaveClipResult> {
+  const p = await profile()
+  const { source, prepared } = req
+  try {
+    const saved = await saveClip(p, {
+      url: source.url,
+      title: prepared.title,
+      siteName: source.siteName,
+      author: source.author,
+      publishedAt: source.publishedAt,
+      blocks: prepared.blocks,
+      summary: prepared.summary,
+      processing: prepared.processing,
+      topicId: req.topicId || undefined,
+      tags: req.tags,
+      ...(req.replace ? { replace: req.replace } : {}),
+    })
+    if (req.note.trim()) await patchClip(p, saved.clip.id, { note: req.note.trim() })
+    return { ok: true, ...saved, baseUrl: p.baseUrl }
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      const dup = (err.body as { clip?: LibraryClip } | undefined)?.clip
+      if (dup) return { ok: false, duplicate: dup }
+    }
+    throw err
   }
 }
 
@@ -246,15 +127,25 @@ function registerContextMenus(): void {
   void browser.contextMenus.removeAll().then(() => {
     browser.contextMenus.create({
       id: MENU_SELECTION,
-      title: '剪藏选中内容到 Stetpad',
+      title: '剪藏选中内容到 Stetpad 资料库',
       contexts: ['selection'],
     })
     browser.contextMenus.create({
       id: MENU_PAGE,
-      title: '剪藏当前网页到 Stetpad',
+      title: '剪藏当前网页到 Stetpad 资料库',
       contexts: ['page'],
     })
   })
+}
+
+/** Wraps a handler so the popup gets `{ ok, result }` or `{ ok: false, error, unauthorized }`. */
+function reply<T>(run: () => Promise<T>) {
+  return run()
+    .then((result) => ({ ok: true as const, result }))
+    .catch(async (err) => {
+      await forgetIfUnauthorized(err)
+      return { ok: false as const, error: err instanceof Error ? err.message : String(err), unauthorized: isUnauthorized(err) }
+    })
 }
 
 export default defineBackground(() => {
@@ -268,43 +159,32 @@ export default defineBackground(() => {
       const tabId = tab.id
       void (async () => {
         try {
-          const profiles = await getProfiles()
-          const prefs = await getPrefs()
-          const profileId = profiles.local ? 'local' : null
-          if (!profileId) {
-            flashBadge('!', '#D63F2A')
+          if (!(await getProfiles()).local) {
+            flashBadge('!', '#D63F2A', '尚未连接到 Stetpad，请先在插件中完成配对')
             return
           }
+          const prefs = await getPrefs()
           const page = await extractActiveTab(tabId)
           const useSelection = info.menuItemId === MENU_SELECTION && page.hasSelection
           const blocks = useSelection ? page.selectionBlocks : page.articleBlocks
-          const markdown = useSelection ? page.selectionMarkdown : page.articleMarkdown
           if (blocks.length === 0) {
             flashBadge('!', '#D63F2A')
             return
           }
-          const result = await executeClip({
-            tabId,
-            profileId,
-            workflow: 'create',
-            sourceKind: useSelection ? 'selection' : 'article',
-            title: page.title,
-            note: '',
-            url: page.url,
-            author: page.author,
-            siteName: page.siteName,
-            publishedAt: page.publishedAt,
-            blocks,
-            markdown,
-            folderId: prefs.folderId || undefined,
-            localizeImages: prefs.localizeImages,
-            asSuggestion: prefs.asSuggestion,
-          })
-          if (result.omittedBlockCount) flashBadge('!', '#a15c00', clipOverflowNotice(result.omittedBlockCount))
+          const source: ClipSource = {
+            tabId, title: page.title, url: page.url, author: page.author, siteName: page.siteName,
+            publishedAt: page.publishedAt, blocks, localizeImages: prefs.localizeImages,
+          }
+          // The menu saves the original page; AI processing and overwrites need the popup.
+          const prepared = await prepareClip(source, { body: 'original', summary: false })
+          const result = await storeClip({ source, prepared, topicId: prefs.topicId, tags: [], note: '' })
+          if (!result.ok) flashBadge('!', '#a15c00', `资料库里已有这个网页：${result.duplicate.title}。要覆盖请从插件弹窗剪藏。`)
+          else if (result.omittedBlockCount) flashBadge('!', '#a15c00', clipOverflowNotice(result.omittedBlockCount))
           else flashBadge('✓', '#2b8a3e')
         } catch (err) {
           console.error('context menu clip failed', err)
-          flashBadge('!', '#D63F2A')
+          await forgetIfUnauthorized(err)
+          flashBadge('!', '#D63F2A', isUnauthorized(err) ? (err as Error).message : undefined)
         }
       })()
     })
@@ -312,14 +192,18 @@ export default defineBackground(() => {
 
   browser.runtime.onMessage.addListener((msg: unknown) => {
     if (!msg || typeof msg !== 'object') return undefined
-    const m = msg as { type?: string; payload?: ClipExecutionRequest }
-    if (m.type === 'stetpad:clip' && m.payload) {
-      return executeClip(m.payload)
-        .then((result) => {
-          flashBadge('✓', '#2b8a3e')
-          return { ok: true as const, result }
-        })
-        .catch((err) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }))
+    const m = msg as { type?: string; source?: ClipSource; options?: ProcessOptions; save?: SaveClipRequest }
+    if (m.type === 'stetpad:prepare' && m.source && m.options) {
+      const { source, options } = m
+      return reply(() => prepareClip(source, options))
+    }
+    if (m.type === 'stetpad:save' && m.save) {
+      const save = m.save
+      return reply(async () => {
+        const result = await storeClip(save)
+        if (result.ok) flashBadge('✓', '#2b8a3e')
+        return result
+      })
     }
     if (m.type === 'stetpad:poll-pair') {
       void pollPendingPair()

@@ -22,16 +22,15 @@ export interface ClipperProfile {
   email: string
 }
 
-export type WorkflowKind = 'create' | 'append' | 'ai'
+export type BodyMode = 'original' | 'clean' | 'translate'
 
 export interface ClipperPrefs {
   activeProfile: 'local'
-  workflow: WorkflowKind
-  folderId: string
-  docId: string
+  topicId: string
   localizeImages: boolean
-  asSuggestion: boolean
-  aiScope: 'doc' | 'folder'
+  bodyMode: BodyMode
+  lang: string
+  summary: boolean
   modelId: string
 }
 
@@ -42,16 +41,21 @@ export interface PendingPair {
   startedAt: number
 }
 
-export interface FolderItem {
+export interface TopicItem {
   id: string
   name: string
 }
 
-export interface DocItem {
+/** A clip as the library API returns it. */
+export interface LibraryClip {
   id: string
   title: string
-  folder_id: string | null
-  updated_at: number
+  url: string
+  site_name: string
+  status: 'inbox' | 'filed' | 'archived'
+  topic_id: string | null
+  tags: string[]
+  created_at: number
 }
 
 export interface ModelItem {
@@ -61,40 +65,47 @@ export interface ModelItem {
   verified: boolean
 }
 
-export interface ClipExecutionRequest {
+/** The page content the popup or context menu hands to the background script. */
+export interface ClipSource {
   tabId: number
-  profileId: 'local'
-  workflow: WorkflowKind
-  sourceKind: 'article' | 'selection'
   title: string
-  note: string
   url: string
   author?: string
   siteName?: string
   publishedAt?: string
   blocks: Block[]
-  markdown: string
-  folderId?: string
-  docId?: string
   localizeImages: boolean
-  asSuggestion: boolean
-  runAiAfterCreate?: boolean
-  aiScope?: 'doc' | 'folder'
-  aiInstruction?: string
+}
+
+/** Content ready to save, after image localization and optional AI processing. */
+export interface PreparedClip {
+  title: string
+  blocks: Block[]
+  summary?: string
+  processing: string
+  uploadedImages: number
+  skippedImages: number
+  /** Set when AI processing was asked for but failed; `blocks` is then the original content. */
+  aiError?: string
+}
+
+export interface ProcessOptions {
+  body: BodyMode
+  lang?: string
+  summary: boolean
   modelId?: string
 }
 
-export interface ClipExecutionResult {
-  ok: true
-  docId?: string
-  folderId?: string
-  runId?: string
-  aiError?: string
-  changeId?: string | null
-  uploadedImages: number
-  skippedImages: number
-  omittedBlockCount?: number
-  workflow: WorkflowKind
-  mode: 'local'
-  baseUrl: string
+export interface SaveClipRequest {
+  source: ClipSource
+  prepared: Omit<PreparedClip, 'uploadedImages' | 'skippedImages' | 'aiError'>
+  topicId?: string
+  tags: string[]
+  note: string
+  /** Id of the clip with the same URL that this save may overwrite. */
+  replace?: string
 }
+
+export type SaveClipResult =
+  | { ok: true; clip: LibraryClip; replaced: string | null; omittedBlockCount: number; baseUrl: string }
+  | { ok: false; duplicate: LibraryClip }

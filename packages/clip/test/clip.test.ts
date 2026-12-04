@@ -8,6 +8,14 @@ const parse = (html: string, baseUrl?: string) => {
 }
 
 describe('@stetpad/clip domToBlocks', () => {
+  it('keeps loose text and inline links in one paragraph', () => {
+    expect(parse('The <a href="https://e.com/x">link</a> sits in a sentence.<p>Next</p>tail <b>bold</b>')).toEqual([
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'The ' }, { insert: 'link', attributes: { link: { href: 'https://e.com/x' } } }, { insert: ' sits in a sentence.' }] },
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'Next' }] },
+      { type: 'paragraph', attrs: {}, delta: [{ insert: 'tail ' }, { insert: 'bold', attributes: { bold: {} } }] },
+    ])
+  })
+
   it('drops hidden and executable content from table cells and rows', () => {
     expect(parse('<table><tr><td>Visible<span hidden>HIDDEN</span><script>SECRET_SCRIPT</script><style>SECRET_STYLE</style></td></tr><tr hidden><td>HIDDEN_ROW</td></tr></table>')).toEqual([
       { type: 'table', attrs: { rows: JSON.stringify([['Visible']]) }, delta: [] },

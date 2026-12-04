@@ -320,6 +320,7 @@ if (!app.requestSingleInstanceLock() && !SMOKE) {
         onPairRequest: ({ deviceName }) => confirmClipperPair(deviceName),
         // External agents start this bridge themselves; Electron runs it as plain Node.
         mcpCommand: { command: process.execPath, args: [join(__dirname, 'mcp.mjs')], env: { ELECTRON_RUN_AS_NODE: '1' } },
+        nodeCommand: { command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
       })
       if (SMOKE) {
         const ok = await smoke(server)

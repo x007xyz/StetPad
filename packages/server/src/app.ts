@@ -16,6 +16,7 @@ import { collectAssets, referencedAssetIds } from './gc'
 import { Collab, } from './collab'
 import { docFromBlocks, pdfPageCount, renderPdfPage, } from './content'
 import { sqliteSql, Store, type FolderRow, type Sql, type User } from './db'
+import { Adapters } from './adapters'
 import { ExternalAgents, parseStoredAgents, } from './external'
 import { generateText } from 'ai'
 import {
@@ -72,6 +73,10 @@ export interface ServerConfig {
   sql?: Sql
   /** How to start the MCP bridge for external agents: command and leading arguments. */
   mcpCommand?: { command: string; args: string[]; env?: Record<string, string> }
+  /** Runs downloaded JavaScript ACP adapters as Node. Default: this process's executable. */
+  nodeCommand?: { command: string; env?: Record<string, string> }
+  /** fetch for downloading ACP adapters; stubbed in tests. */
+  adapterFetch?: typeof fetch
   /** Where uploaded files are written. Default: `assets` inside `dataDir`. */
   assetDir?: string
   /** Base URL of the draw.io editor embed. Default: this server's `/drawio` when `drawioDir` is set, else https://embed.diagrams.net */
@@ -272,7 +277,8 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       }
     },
   )
-  const external = new ExternalAgents(collab, join(config.dataDir, 'agent-workspace'))
+  const adapters = new Adapters(join(config.dataDir, 'adapters'), config.nodeCommand ?? { command: process.execPath }, config.adapterFetch)
+  const external = new ExternalAgents(collab, join(config.dataDir, 'agent-workspace'), adapters)
 
   const app = new Hono<Env>()
   let port = config.port
@@ -1166,6 +1172,17 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     return run ? c.json(run) : notFound(c)
   })
   api.post('/external-runs/:eid/cancel', (c) => c.json({ cancelled: external.cancel(c.req.param('eid')) }))
+  // One-click download of an ACP adapter; GET /models reports progress.
+  api.post('/external-agents/:id/install', (c) => {
+    if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
+    const id = c.req.param('id')
+    try {
+      adapters.install(id)
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400)
+    }
+    return c.json(adapters.status(id))
+  })
 
   app.route('/api', api)
 

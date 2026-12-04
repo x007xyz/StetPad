@@ -18,6 +18,6 @@
     "yjs": "^13.6.33"
   },
   "devDependencies": {
-    "vite": "^7.0.0"
+    "vite": "^8.4.0"
   }
 }

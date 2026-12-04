@@ -65,7 +65,7 @@ export function ClipBlockView({ block: b }: { block: ClipBlock }) {
     case 'video': {
       const src = safeSrc(b.attrs.src)
       return src && b.attrs.kind !== 'embed'
-        ? <video controls src={src} className="my-3 max-w-full rounded" />
+        ? <video controls src={src} className="my-3 max-w-full rounded"><track kind="captions" /></video>
         : <p className="my-2 text-muted-foreground">[视频] {String(b.attrs.title ?? '')}</p>
     }
     case 'linkCard': {

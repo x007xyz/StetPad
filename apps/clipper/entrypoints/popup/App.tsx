@@ -291,7 +291,7 @@ export function App() {
   // A preview stands for one set of options; changing them asks for a new one.
   useEffect(() => {
     setPrepared(null)
-  }, [bodyMode, lang, wantSummary, modelId, sourceKind])
+  }, [bodyMode, lang, wantSummary, modelId, sourceKind, localizeImages])
 
   const source = (): ClipSource | null =>
     page && tabId !== null

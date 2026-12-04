@@ -30,6 +30,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "linkedom": "^0.18.15",
     "tailwindcss": "^4",
+    "web-ext": "^10.5.0",
     "wxt": "^0.21.5"
   }
 }

@@ -42,7 +42,7 @@ it.each(['doc', 'folder'].flatMap((view) => ['http', 'network', 'success', 'empt
       expect(container.querySelector('[role="alert"]')?.textContent).toContain('标题保存失败，请重试。')
     } else {
       expect(alert).not.toHaveBeenCalled()
-      if (view === 'doc') expect(container.querySelector<HTMLInputElement>('input[aria-label="文档标题"]')!.value).toBe(result === 'empty' ? '未命名文档' : result === 'unchanged' ? 'Saved title' : 'New title')
+      if (view === 'doc') expect(container.querySelector<HTMLInputElement>('input[aria-label="文档标题"]')!.value).toBe(result === 'empty' ? 'Untitled document' : result === 'unchanged' ? 'Saved title' : 'New title')
     }
     expect(alert).not.toHaveBeenCalled()
   } finally {

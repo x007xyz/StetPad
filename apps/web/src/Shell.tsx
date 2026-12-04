@@ -2,6 +2,7 @@ import { ChevronRight, ChevronsLeft, FilePlus2, FileText, Folder as FolderIcon, 
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { api, ApiError, post, type DocMeta, type Folder } from './api'
 import { go, type Session } from './App'
+import { t } from './i18n'
 import { ConfirmHost, confirmAction } from './components/confirm'
 import { Button } from './components/ui/button'
 import { Dialog, SheetContent } from './components/ui/dialog'
@@ -99,7 +100,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
     creatingDoc.current = true
     setMobileOpen(false)
     try {
-      go({ page: 'doc', id: (await post<DocMeta>('/docs')).id })
+      go({ page: 'doc', id: (await post<DocMeta>('/docs', { title: t('未命名文档') })).id })
     } catch {
       notify('新建文档失败，请重试。', { error: true })
     } finally {
@@ -145,7 +146,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
   const createFolder = useCallback(async (): Promise<void> => {
     let f: Folder
     try {
-      f = await post<Folder>('/folders', { name: '新建文件夹' })
+      f = await post<Folder>('/folders', { name: t('新建文件夹') })
     } catch (err) {
       notify(err instanceof ApiError ? err.message : '新建文件夹失败，请重试。', { error: true })
       return

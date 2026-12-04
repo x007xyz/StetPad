@@ -24,7 +24,7 @@ export interface AgentDef {
 
 const BUILT_IN: AgentDef[] = [
   { id: 'dsh', label: 'DSH', command: 'dsh', args: ['--profile', 'acp'] },
-  { id: 'pi', label: 'Pi', command: 'pi-acp', args: [], install: 'npm install -g pi-acp' },
+  { id: 'pi', label: 'Pi', command: 'pi-acp', args: [], install: 'npm install -g @earendil-works/pi-coding-agent pi-acp' },
   { id: 'claude', label: 'Claude Code', command: 'claude-agent-acp', args: [], install: 'npm install -g @agentclientprotocol/claude-agent-acp' },
   { id: 'codex', label: 'Codex', command: 'codex-acp', args: [], install: 'npm install -g @zed-industries/codex-acp' },
   { id: 'opencode', label: 'opencode', command: 'opencode', args: ['acp'], install: 'npm install -g opencode-ai' },

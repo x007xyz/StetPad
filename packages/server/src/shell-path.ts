@@ -24,10 +24,12 @@ export function mergePath(...lists: (string | undefined)[]): string {
 /** PATH as the user's interactive login shell sets it, or undefined when the shell fails or takes too long. */
 export function loginShellPath(shell = process.env.SHELL || '/bin/zsh', timeout = 5000): Promise<string | undefined> {
   return new Promise((resolve) => {
-    execFile(shell, ['-ilc', `printf '${MARK}%s${MARK}' "$PATH"`], { encoding: 'utf8', timeout, env: { ...process.env, DISABLE_AUTO_UPDATE: 'true' } }, (_err, stdout) => {
+    // Interactive shells ignore SIGTERM, and a profile that reads input would wait forever on an open stdin.
+    const child = execFile(shell, ['-ilc', `printf '${MARK}%s${MARK}' "$PATH"`], { encoding: 'utf8', timeout, killSignal: 'SIGKILL', env: { ...process.env, DISABLE_AUTO_UPDATE: 'true' } }, (_err, stdout) => {
       const m = new RegExp(`${MARK}(.*?)${MARK}`, 's').exec(stdout ?? '')
       resolve(m?.[1]?.trim() || undefined)
     })
+    child.stdin?.end()
   })
 }
 

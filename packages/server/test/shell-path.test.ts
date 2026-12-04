@@ -28,6 +28,13 @@ describe.skipIf(process.platform === 'win32')('shell PATH', () => {
     expect(await loginShellPath(fakeShell('hang', 'sleep 5'), 200)).toBeUndefined()
   })
 
+  it('does not wait on profiles that read input or ignore SIGTERM', async () => {
+    expect(await loginShellPath(fakeShell('reads', "read answer\nPATH=/x/bin\neval \"$2\""), 2000)).toBe('/x/bin')
+    const started = Date.now()
+    expect(await loginShellPath(fakeShell('stubborn', "trap '' TERM\nwhile :; do :; done"), 200)).toBeUndefined()
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
   it('lists Homebrew and per-user install directories', () => {
     expect(commonBinDirs('/home/u')).toEqual(expect.arrayContaining(['/opt/homebrew/bin', '/home/u/.local/bin']))
   })

@@ -55,7 +55,7 @@ it('creates a read-only connection limited to a folder and shows the Codex confi
     await act(async () => label('指定文件夹').click())
     await act(async () => label('Drafts').click())
     await act(async () => label('只读').click())
-    await act(async () => button('生成连接').click())
+    await act(async () => button('只生成配置').click())
 
     expect(posted).toEqual([{ name: 'Codex', folders: ['f1'], canEdit: false }])
     const snippet = document.querySelector('.agent-snippet')!.textContent!
@@ -64,6 +64,33 @@ it('creates a read-only connection limited to a folder and shows the Codex confi
     const row = document.querySelector('table.usage tbody tr')!.textContent!
     expect(row).toContain('Drafts')
     expect(row).toContain('只读')
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('connects Claude Code in one click and falls back to a command when its CLI is missing', async () => {
+  const results = [
+    { skill: '/h/.claude/skills/stetpad', mcp: 'claude' },
+    { skill: null, mcp: null, manual: { kind: 'command', args: ['claude', 'mcp', 'add', 'stetpad', '--', '/app/Stetpad', '--author', 'Claude Code'] } },
+  ]
+  const posted: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    if (url === '/api/agent-connect') {
+      posted.push(JSON.parse(String(init.body)))
+      return Response.json(results.shift())
+    }
+    if (url === '/api/agent-tokens') return Response.json({ tokens: [], bridge })
+    return Response.json([])
+  }))
+  const root = await render(<AgentTokensSection />)
+  try {
+    await act(async () => button('一键连接').click())
+    expect(posted).toEqual([{ target: 'claude', folders: null, canEdit: true }])
+    expect(document.body.textContent).toContain('已连接 Claude Code，并装好了 Stetpad Skill。重新打开 Claude Code 后生效。')
+    await act(async () => button('一键连接').click())
+    expect(document.body.textContent).toContain('没能自动写入 Claude Code 的配置。')
+    expect(document.querySelector('.agent-snippet')!.textContent).toBe("claude mcp add stetpad -- /app/Stetpad --author 'Claude Code'")
   } finally {
     act(() => root.unmount())
   }

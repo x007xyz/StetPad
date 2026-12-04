@@ -398,7 +398,7 @@ Agent 读到的是修改稿，其中包含它自己上一次的插入。它再�
 
 桌面端：本地服务把工具层作为 MCP 服务暴露，应用通过 ACP 启动用户本机的 Agent 并把 MCP 地址和限定在当前文档的凭据交给它。Pi（`pi-acp`）、DSH（`dsh --profile acp`）、Claude Code、Codex、opencode 都以这种方式接入。它们的修改同样是修订，作者显示为该 Agent。
 
-用户自己在终端里运行的 Agent（Claude Code、Codex 等）用「设置 → MCP 连接」生成的 `agt_` 令牌接入：令牌只存哈希，可以撤销；范围是全部文档或指定的文件夹，权限是只读或可以提修订（只读令牌的协同连接也是只读的）。这类令牌只能用 `/api/agent/*`（列出、搜索）和 `/collab`，不能访问其余接口。桥接程序（打包后的 `mcp.mjs`，用 Electron 以 Node 方式运行）每次调用都读数据目录里的 `mcp-connection.json` 找到当前端口，所以应用重启、端口变化后不用改配置。
+用户自己在终端里运行的 Agent（Claude Code、Codex 等）用「设置 → MCP 连接」生成的 `agt_` 令牌接入：令牌只存哈希，可以撤销；范围是全部文档或指定的文件夹，权限是只读或可以提修订（只读令牌的协同连接也是只读的）。这类令牌只能用 `/api/agent/*`（列出、搜索）和 `/collab`，不能访问其余接口。桥接程序（打包后的 `mcp.mjs`，用 Electron 以 Node 方式运行）每次调用都读数据目录里的 `mcp-connection.json` 找到当前端口，所以应用重启、端口变化后不用改配置。「一键连接」（Claude Code、Codex）还会把仓库里的 `skills/stetpad/SKILL.md`（教 Agent 先读后改、小步提修订、写明理由、用脚注引用、提醒用户回 Stetpad 审阅）装进对应 Agent 的 skills 目录。
 
 为什么内置 Agent 不直接用 Pi 或 DSH 作内核：
 

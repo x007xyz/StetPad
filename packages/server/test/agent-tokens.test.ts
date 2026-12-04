@@ -1,6 +1,6 @@
 import { listChanges, projectBlocks } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,13 +24,13 @@ describe('agent tokens and the library MCP bridge', () => {
   const post = (path: string, body: unknown, token?: string) => call(path, { method: 'POST', body: JSON.stringify(body), token })
   const ids = { a: '', b: '', loose: '', folderA: '', folderB: '' }
 
-  const mcp = async (agentToken: string) => {
+  const mcp = async (agentToken: string, connectionFile = join(dir, 'mcp-connection.json')) => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
     const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js')
     const client = new Client({ name: 'test', version: '0' })
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: ['--import', TSX, BRIDGE, '--connect', join(dir, 'mcp-connection.json'), '--author', 'Claude Code'],
+      args: ['--import', TSX, BRIDGE, '--connect', connectionFile, '--author', 'Claude Code'],
       env: { ...process.env, STETPAD_TOKEN: agentToken } as Record<string, string>,
     }))
     return client
@@ -108,6 +108,68 @@ describe('agent tokens and the library MCP bridge', () => {
     } finally {
       await client.close()
       provider.destroy()
+    }
+  }, 30_000)
+
+  it('searches only the scoped folders, however many other documents match', async () => {
+    for (let i = 0; i < 31; i++) await post('/api/import/create', { title: `Crowd ${i}`, blocks: [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'crowded phrase' }] }] })
+    const inside = (await post('/api/import/create', { title: 'Inside', folderId: ids.folderA, blocks: [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'crowded phrase' }] }] })).body.id
+    const created = (await post('/api/agent-tokens', { name: 'Scoped', folders: [ids.folderA] })).body
+    const results = (await call('/api/agent/search?q=crowded', { token: created.token })).body.results
+    expect(results.map((r: { id: string }) => r.id)).toEqual([inside])
+  })
+
+  it('drops open collaboration sessions when the token is revoked or the document leaves the scope', async () => {
+    const waitFor = async (ok: () => boolean) => {
+      const deadline = Date.now() + 10_000
+      while (!ok() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+      expect(ok()).toBe(true)
+    }
+    const connect = (token: string, name: string) => {
+      const state = { synced: false, closed: 0, denied: false }
+      const provider = new HocuspocusProvider({
+        url: base.replace('http', 'ws') + '/collab', name, document: new Y.Doc(), token,
+        onSynced: () => { state.synced = true },
+        onClose: () => { state.closed++ },
+        onAuthenticationFailed: () => { state.denied = true },
+      })
+      return { provider, state }
+    }
+    const revoked = (await post('/api/agent-tokens', { name: 'Gone' })).body
+    const a0 = connect(revoked.token, ids.loose)
+    const scoped = (await post('/api/agent-tokens', { name: 'Drafts only', folders: [ids.folderA] })).body
+    const b0 = connect(scoped.token, ids.a)
+    try {
+      await waitFor(() => a0.state.synced && b0.state.synced)
+      await call(`/api/agent-tokens/${revoked.id}`, { method: 'DELETE' })
+      await waitFor(() => a0.state.closed > 0)
+      const again = connect(revoked.token, ids.loose)
+      await waitFor(() => again.state.denied)
+      again.provider.destroy()
+      await call(`/api/docs/${ids.a}/folder`, { method: 'PUT', body: JSON.stringify({ folderId: ids.folderB }) })
+      await waitFor(() => b0.state.closed > 0)
+      const moved = connect(scoped.token, ids.a)
+      await waitFor(() => moved.state.denied)
+      moved.provider.destroy()
+    } finally {
+      a0.provider.destroy()
+      b0.provider.destroy()
+      await call(`/api/docs/${ids.a}/folder`, { method: 'PUT', body: JSON.stringify({ folderId: ids.folderA }) })
+    }
+  }, 30_000)
+
+  it('refuses edits on a read-only connection whose bridge started before Stetpad', async () => {
+    const created = (await post('/api/agent-tokens', { name: 'Early reader', canEdit: false })).body
+    const early = join(dir, 'early-connection.json')
+    const client = await mcp(created.token, early)
+    try {
+      expect((await client.listTools()).tools.map((t) => t.name)).toContain('document_replace_block')
+      copyFileSync(join(dir, 'mcp-connection.json'), early)
+      const r = await client.callTool({ name: 'document_replace_block', arguments: { doc_id: ids.loose, block_id: 'x', content: 'y', reason: 'z' } })
+      expect(r.isError).toBe(true)
+      expect(textOf(r)).toContain('read-only')
+    } finally {
+      await client.close()
     }
   }, 30_000)
 })

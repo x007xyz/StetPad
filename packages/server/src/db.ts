@@ -339,27 +339,30 @@ export class Store {
    * Live documents the user can read whose title or text contains `q` (case-insensitive substring).
    * Title matches first, then most recently updated. At most 30.
    */
-  async searchDocs(userId: string, q: string): Promise<SearchHit[]> {
+  /** `folders`: only documents in these folders (an agent connection's scope); null searches everything. */
+  async searchDocs(userId: string, q: string, folders: string[] | null = null): Promise<SearchHit[]> {
     const query = foldSearchText(q)
-    if (!query) return []
+    if (!query || folders?.length === 0) return []
+    const inFolders = folders ? ` and folder_id in (${folders.map(() => '?').join(', ')})` : ''
+    const folderArgs = folders ?? []
     type Row = DocRow & { text_content: string | null; title_match: number }
     // Trigrams need at least three characters; shorter queries scan.
     const rows = this.fts && [...query].length >= 3 ? await this.sql.all<Row>(
       `select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
       from documents where id in (
         select m.doc_id from doc_fts1 f join doc_fts1_ids m on m.rid = f.rowid where doc_fts1 match ?
-      ) and deleted_at is null and ${Store.SCOPE}
+      ) and deleted_at is null and ${Store.SCOPE}${inFolders}
       -- The index can match characters it does not tell apart (U+FFFD..U+FFFF), so hits are checked against the text.
       and (instr(search_fold(title), ?) > 0 or instr(search_fold(text_content), ?) > 0)
       order by title_match desc, updated_at desc limit 30`,
-      [query, `"${query.replaceAll('"', '""')}"`, userId, query, query],
+      [query, `"${query.replaceAll('"', '""')}"`, userId, ...folderArgs, query, query],
     ) : await this.sql.all<Row>(
       `select * from (
         select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
-        from documents where deleted_at is null and ${Store.SCOPE}
+        from documents where deleted_at is null and ${Store.SCOPE}${inFolders}
       ) where title_match or instr(search_fold(text_content), ?) > 0
       order by title_match desc, updated_at desc limit 30`,
-      [query, userId, query],
+      [query, userId, ...folderArgs, query],
     )
     return rows.map((row) => ({
       id: row.id, title: row.title, space_id: row.space_id, folder_id: row.folder_id, updated_at: row.updated_at,

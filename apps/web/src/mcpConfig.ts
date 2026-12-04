@@ -38,6 +38,7 @@ export function codexToml(bridge: Bridge, token: string): string {
   const l = launch(bridge, token, TARGET_AUTHOR.codex)
   const env = Object.entries(l.env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ')
   return [
+    '# Replaces any earlier [mcp_servers.stetpad] table: delete that one first.',
     '[mcp_servers.stetpad]',
     `command = ${JSON.stringify(l.command)}`,
     `args = [${l.args.map((a) => JSON.stringify(a)).join(', ')}]`,

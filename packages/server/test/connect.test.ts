@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startServer, type RunningServer } from '../src'
-import { bridgeLaunch, claudeAddArgs, skillDest, upsertCodexConfig } from '../src/connect'
+import { bridgeLaunch, claudeAddArgs, installSkill, skillDest, upsertCodexConfig } from '../src/connect'
 
 const launch = bridgeLaunch({ command: '/app/Stetpad', args: ['/app/mcp.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' }, connectionFile: '/data/mcp-connection.json' }, 'agt_x', 'Codex')
 
@@ -25,6 +25,9 @@ describe('agent config helpers', () => {
     const after = upsertCodexConfig(before, '[mcp_servers.stetpad]\ncommand = "new"')
     expect(after).toBe('model = "o4"\n\n[mcp_servers.other]\ncommand = "other"\n\n[mcp_servers.stetpad]\ncommand = "new"\n')
     expect(upsertCodexConfig('', 'X')).toBe('X\n')
+    expect(upsertCodexConfig('[mcp_servers . "stetpad"]\ncommand = "old"\n', 'X')).toBe('X\n')
+    const notes = 'notes = """\n[mcp_servers.stetpad]\n"""\n'
+    expect(upsertCodexConfig(notes, 'X')).toBe(notes + '\nX\n')
   })
 
   it('builds claude mcp add arguments with the token in the environment', () => {
@@ -32,6 +35,20 @@ describe('agent config helpers', () => {
       'mcp', 'add', 'stetpad', '--scope', 'user', '-e', 'ELECTRON_RUN_AS_NODE=1', '-e', 'STETPAD_TOKEN=agt_x', '--',
       '/app/Stetpad', '/app/mcp.mjs', '--connect', '/data/mcp-connection.json', '--author', 'Codex',
     ])
+  })
+
+  it('updates the skill and keeps files the user added', () => {
+    const d = mkdtempSync(join(tmpdir(), 'aiw-skill-'))
+    try {
+      mkdirSync(join(d, 'dest'), { recursive: true })
+      writeFileSync(join(d, 'dest', 'SKILL.md'), 'old')
+      writeFileSync(join(d, 'dest', 'mine.md'), 'notes')
+      installSkill(join(__dirname, '../../../skills/stetpad'), join(d, 'dest'))
+      expect(readFileSync(join(d, 'dest', 'SKILL.md'), 'utf8')).toMatch(/^---\nname: stetpad\n/)
+      expect(readFileSync(join(d, 'dest', 'mine.md'), 'utf8')).toBe('notes')
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
   })
 
   it('puts skills where each agent reads them', () => {

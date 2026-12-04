@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** How an agent starts the MCP bridge in library mode. */
@@ -22,9 +22,8 @@ export function skillDest(target: ConnectTarget, home: string, env: NodeJS.Proce
   return join(env.CODEX_HOME || join(home, '.codex'), 'skills', 'stetpad')
 }
 
-/** Copies the Stetpad skill folder, replacing an older copy. Plain reads, since the source can be inside app.asar. */
+/** Copies the Stetpad skill files over an older copy; files the user added stay. Plain reads, since the source can be inside app.asar. */
 export function installSkill(from: string, dest: string): void {
-  rmSync(dest, { recursive: true, force: true })
   const copy = (src: string, to: string): void => {
     mkdirSync(to, { recursive: true })
     for (const e of readdirSync(src, { withFileTypes: true })) {
@@ -54,9 +53,18 @@ export function codexBlock(l: Launch): string {
 export function upsertCodexConfig(existing: string, block: string): string {
   const kept: string[] = []
   let skipping = false
+  /** The delimiter of a multi-line string still open at this line, whose lines are never headers. */
+  let open: string | null = null
   for (const line of existing.split(/\r?\n/)) {
-    const header = /^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(#.*)?$/.exec(line)
-    if (header) skipping = /^mcp_servers\.("stetpad"|'stetpad'|stetpad)(\.|$)/.test(header[1]!)
+    const header = open ? null : /^\s*\[\[?([^\[\]]+?)\]\]?\s*(#.*)?$/.exec(line)
+    if (header) {
+      const key = header[1]!.split('.').map((part) => part.trim().replace(/^(["'])(.*)\1$/, '$2'))
+      skipping = key[0] === 'mcp_servers' && key[1] === 'stetpad'
+    }
+    for (const m of line.matchAll(/"""|'''/g)) {
+      if (!open) open = m[0]
+      else if (open === m[0]) open = null
+    }
     if (!skipping) kept.push(line)
   }
   const rest = kept.join('\n').trimEnd()
@@ -65,7 +73,10 @@ export function upsertCodexConfig(existing: string, block: string): string {
 
 export function writeCodexConfig(file: string, l: Launch): void {
   mkdirSync(dirname(file), { recursive: true })
-  const next = upsertCodexConfig(existsSync(file) ? readFileSync(file, 'utf8') : '', codexBlock(l))
+  const before = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const next = upsertCodexConfig(before, codexBlock(l))
+  // The user's own config: keep what it was, in case they need it back.
+  if (before) writeFileSync(file + '.bak', before, { mode: 0o600 })
   writeFileSync(file + '.tmp', next, { mode: 0o600 })
   renameSync(file + '.tmp', file)
 }

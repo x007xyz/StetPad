@@ -115,6 +115,10 @@ describe('library', () => {
     expect((await call('/library/clips?source=Zoo&type=article&used=no')).body.clips).toHaveLength(1)
     expect((await call('/library/clips?type=video')).body.clips).toHaveLength(0)
     expect((await call('/library/clips?type=nope')).status).toBe(400)
+    const wiki = (await save('https://zh.wikipedia.org/wiki/Zebra', 'Wiki zebra', [para('Stripes.')])).body.clip
+    expect(wiki.source).toBe('维基百科')
+    expect((await call('/library/clips?q=wikipedia')).body.clips.map((c: { id: string }) => c.id)).toEqual([wiki.id])
+    expect((await call(`/library/clips/${wiki.id}`, 'DELETE')).status).toBe(200)
   })
 
   it('refuses a second clip of the same page unless it replaces the first', async () => {

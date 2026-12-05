@@ -79,8 +79,11 @@ async function storeClip(req: SaveClipRequest): Promise<SaveClipResult> {
       type: req.type,
       ...(req.replace ? { replace: req.replace } : {}),
     })
-    // An overwrite keeps the note already written in Stetpad.
-    if (req.note.trim() && !(saved.replaced && saved.clip.note)) await patchClip(p, saved.clip.id, { note: req.note.trim() })
+    // An overwrite keeps the note already written in Stetpad, and its type unless one was chosen.
+    const patch: { note?: string; type?: string } = {}
+    if (req.note.trim() && !(saved.replaced && saved.clip.note)) patch.note = req.note.trim()
+    if (saved.replaced && req.type && req.type !== saved.clip.type) patch.type = req.type
+    if (Object.keys(patch).length) await patchClip(p, saved.clip.id, patch)
     return { ok: true, ...saved, baseUrl: p.baseUrl }
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {

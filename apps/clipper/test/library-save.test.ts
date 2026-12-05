@@ -74,3 +74,16 @@ it('uses the AI result and forgets a revoked token', async () => {
   expect(await send({ type: 'stetpad:save', save })).toMatchObject({ ok: false, unauthorized: true, error: '连接已失效，请重新连接 Stetpad' })
   expect(set).toHaveBeenCalledWith({ 'stetpad.profiles': {} })
 })
+
+it('applies a chosen type when overwriting, keeping the existing note', async () => {
+  const { fetchMock, send } = await setup((url, init) => {
+    if (url.endsWith('/api/library/clips')) return Response.json({ clip: { ...clip, note: 'kept' }, replaced: 'c1', omittedBlockCount: 0 })
+    if (url.endsWith('/api/library/clips/c1') && init?.method === 'PATCH') return Response.json({ ok: true })
+    return Response.json({ error: 'unexpected' }, { status: 500 })
+  })
+  const prepared = (await send({ type: 'stetpad:prepare', source, options: { body: 'original', summary: false } })).result
+  const save = { source, prepared, type: 'tool' as const, note: 'new', replace: 'c1' }
+  expect(await send({ type: 'stetpad:save', save })).toMatchObject({ ok: true })
+  const patch = fetchMock.mock.calls.find(([u, i]) => u.endsWith('/api/library/clips/c1') && i?.method === 'PATCH')
+  expect(JSON.parse(String(patch![1]?.body))).toEqual({ type: 'tool' })
+})

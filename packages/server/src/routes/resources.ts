@@ -68,6 +68,14 @@ export function sourceOf(url: string, siteName = ''): string {
   return SOURCES.find(([h]) => onHost(host, h))?.[1] ?? (siteName.trim() || host)
 }
 
+/** English names the interface shows for Chinese source names, so searching what is on screen finds them. */
+const SOURCE_EN: Record<string, string> = {
+  推特: 'X (Twitter)', 知乎: 'Zhihu', 微信公众号: 'WeChat', 微博: 'Weibo', 小红书: 'Xiaohongshu', 'B 站': 'Bilibili', 抖音: 'Douyin',
+  掘金: 'Juejin', 少数派: 'sspai', 豆瓣: 'Douban', 简书: 'Jianshu', '36氪': '36Kr', 维基百科: 'Wikipedia',
+}
+const sourcesNamed = (q: string): string[] =>
+  Object.entries(SOURCE_EN).filter(([, en]) => en.toLowerCase().includes(q.toLowerCase())).map(([zh]) => zh)
+
 /** A guess at what kind of page this is, from its address and content. The user can change it. */
 export function typeOf(url: string, blocks: Block[]): ClipType {
   const host = hostOf(url)
@@ -163,7 +171,12 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
     const q = (c.req.query('q') ?? '').trim()
     let ids: string[] | undefined
     // Filters apply after the search, so the search must not stop at a few matches.
-    if (q) ids = [...new Set([...(await store.searchDocs(userId, q, 'clip', 1000)).map((h) => h.id), ...(await store.clipsMatchingMeta(userId, q, 1000))])]
+    if (q) {
+      const bySource = await Promise.all(sourcesNamed(q).map((source) => store.listClips(userId, { source })))
+      ids = [...new Set([
+        ...(await store.searchDocs(userId, q, 'clip', 1000)).map((h) => h.id), ...(await store.clipsMatchingMeta(userId, q, 1000)), ...bySource.flat().map((c) => c.id),
+      ])]
+    }
     const filter: ClipFilter = { read: yesNo('read'), used: yesNo('used'), type: type as ClipType | undefined, source: query('source'), topicId: query('topic'), ids }
     const clips = await store.listClips(userId, filter)
     return c.json({ clips, counts: await store.clipCounts(userId) })

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startServer, type RunningServer } from '../src'
-import { canonicalUrl, chunkMarkdown, excerpt, unwrapFence } from '../src/routes/resources'
+import { canonicalUrl, chunkMarkdown, excerpt, sourceOf, typeOf, unwrapFence } from '../src/routes/resources'
 
 /** A fake OpenAI-compatible model: answers by the task named in the system prompt. */
 const prompts: { system: string; user: string }[] = []
@@ -73,6 +73,20 @@ describe('canonical urls and chunks', () => {
     expect(excerpt(text, ['zebra'])).toContain('Zebra stripes')
     expect(excerpt('short', ['none'])).toBe('short')
   })
+  it('names the source and guesses the type of a page', () => {
+    expect(sourceOf('https://www.zhihu.com/question/1', '知乎专栏')).toBe('知乎')
+    expect(sourceOf('https://x.com/a/status/1')).toBe('推特')
+    expect(sourceOf('https://mp.weixin.qq.com/s/abc')).toBe('微信公众号')
+    expect(sourceOf('https://blog.example.com/p', 'Example Blog')).toBe('Example Blog')
+    expect(sourceOf('https://blog.example.com/p')).toBe('blog.example.com')
+    expect(typeOf('https://www.bilibili.com/video/BV1', [])).toBe('video')
+    expect(typeOf('https://x.com/a/status/1', [])).toBe('post')
+    expect(typeOf('https://www.zhihu.com/question/1/answer/2', [])).toBe('post')
+    expect(typeOf('https://zhuanlan.zhihu.com/p/1', [])).toBe('article')
+    expect(typeOf('https://arxiv.org/abs/1', [])).toBe('paper')
+    expect(typeOf('https://github.com/a/b', [])).toBe('tool')
+    expect(typeOf('https://a.test/x', [{ type: 'video', attrs: {}, delta: [] }])).toBe('video')
+  })
   it('splits Markdown at blank lines', () => {
     expect(chunkMarkdown('aaaa\n\nbbbb\n\ncccc', 10)).toEqual(['aaaa\n\nbbbb', 'cccc'])
   })
@@ -82,22 +96,25 @@ describe('library', () => {
   let clipId: string
   let topicId: string
 
-  it('saves a clip to the inbox and keeps it out of documents', async () => {
-    const r = await save('https://zoo.test/zebra', 'Zebra facts', [para('Zebras are striped horses.')], { tags: ['animals', '#africa'], summary: 'About zebras' })
+  it('saves a clip as unread and keeps it out of documents', async () => {
+    const r = await save('https://zoo.test/zebra', 'Zebra facts', [para('Zebras are striped horses.'), { type: 'image', attrs: { src: 'https://zoo.test/z.png' }, delta: [] }], { summary: 'About zebras', siteName: 'Zoo' })
     expect(r.status).toBe(200)
     clipId = r.body.clip.id
-    expect(r.body.clip).toMatchObject({ status: 'inbox', tags: ['africa', 'animals'], summary: 'About zebras', topic_id: null })
+    expect(r.body.clip).toMatchObject({ read: false, used: 0, type: 'article', source: 'Zoo', cover: 'https://zoo.test/z.png', summary: 'About zebras', topic_id: null })
     expect((await call('/docs')).body.some((d: { id: string }) => d.id === clipId)).toBe(false)
     expect((await call(`/docs/${clipId}`, 'PATCH', { title: 'x' })).status).toBe(404)
     expect((await call(`/docs/${clipId}/versions`)).status).toBe(404)
     expect((await call(`/docs/${clipId}/runs`, 'POST', { instruction: 'edit' })).status).toBe(404)
     expect((await call('/search?q=striped')).body.hits ?? (await call('/search?q=striped')).body).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: clipId })]))
-    const list = await call('/library/clips?status=inbox')
+    const list = await call('/library/clips?read=no')
     expect(list.body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
-    expect(list.body.counts).toEqual({ inbox: 1, filed: 0, archived: 0 })
-    expect((await call('/library/counts')).body).toEqual({ inbox: 1, filed: 0, archived: 0 })
+    expect(list.body.counts).toEqual({ total: 1, unread: 1 })
+    expect((await call('/library/counts')).body).toEqual({ total: 1, unread: 1 })
     expect((await call('/library/clips?q=striped')).body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
-    expect((await call('/library/clips?q=africa')).body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
+    expect((await call('/library/clips?q=zoo')).body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
+    expect((await call('/library/clips?source=Zoo&type=article&used=no')).body.clips).toHaveLength(1)
+    expect((await call('/library/clips?type=video')).body.clips).toHaveLength(0)
+    expect((await call('/library/clips?type=nope')).status).toBe(400)
   })
 
   it('refuses a second clip of the same page unless it replaces the first', async () => {
@@ -105,27 +122,27 @@ describe('library', () => {
     const dup = await save('https://zoo.test/zebra?utm_medium=y', 'Zebra again', [para('New text.')])
     expect(dup.status).toBe(409)
     expect(dup.body.clip.id).toBe(clipId)
-    expect((await call(`/library/clips/${clipId}`, 'PATCH', { note: 'my note' })).status).toBe(200)
+    expect((await call(`/library/clips/${clipId}`, 'PATCH', { note: 'my note', read: true, type: 'paper' })).status).toBe(200)
     const replaced = await save('https://zoo.test/zebra', 'Zebra again', [para('Zebras have black and white stripes.')], { replace: clipId })
     expect(replaced.status).toBe(200)
     expect(replaced.body.replaced).toBe(clipId)
-    expect(replaced.body.clip).toMatchObject({ id: clipId, title: 'Zebra again', note: 'my note', tags: ['africa', 'animals'], canonical_url: 'https://zoo.test/zebra' })
+    expect(replaced.body.clip).toMatchObject({ id: clipId, title: 'Zebra again', note: 'my note', read: true, type: 'paper', cover: '', canonical_url: 'https://zoo.test/zebra' })
     expect((await call(`/library/clips/${clipId}`)).body.blocks.map((b: { delta: { insert: string }[] }) => b.delta[0]!.insert)).toEqual(['Zebras have black and white stripes.'])
   })
 
   it('files clips by topic and edits metadata only', async () => {
     topicId = (await call('/library/topics', 'POST', { name: 'Animals' })).body.id
-    const filed = await call(`/library/clips/${clipId}`, 'PATCH', { topicId, title: ' Zebras ', tags: ['savanna'] })
-    expect(filed.body).toMatchObject({ status: 'filed', topic_id: topicId, title: 'Zebras', tags: ['savanna'] })
+    const filed = await call(`/library/clips/${clipId}`, 'PATCH', { topicId, title: ' Zebras ', read: false })
+    expect(filed.body).toMatchObject({ topic_id: topicId, title: 'Zebras', read: false })
     const topics = (await call('/library/topics')).body
     expect(topics.topics).toEqual([expect.objectContaining({ id: topicId, name: 'Animals', n: 1 })])
-    expect(topics.tags).toEqual([{ name: 'savanna', n: 1 }])
+    expect(topics.sources).toEqual([{ name: 'zoo.test', n: 1 }])
     expect((await call(`/library/clips?topic=${topicId}`)).body.clips).toHaveLength(1)
-    expect((await call('/library/clips?tag=savanna')).body.clips).toHaveLength(1)
-    expect((await call(`/library/clips/${clipId}`, 'PATCH', { status: 'nope' })).status).toBe(400)
+    expect((await call(`/library/clips/${clipId}`, 'PATCH', { type: 'nope' })).status).toBe(400)
+    expect((await call(`/library/clips/${clipId}`, 'PATCH', { read: 'yes' })).status).toBe(400)
     expect((await call(`/library/clips/${clipId}`, 'PATCH', { blocks: [] })).body.title).toBe('Zebras')
     expect((await call(`/library/topics/${topicId}`, 'DELETE')).status).toBe(200)
-    expect((await call(`/library/clips/${clipId}`)).body).toMatchObject({ status: 'inbox', topic_id: null })
+    expect((await call(`/library/clips/${clipId}`)).body).toMatchObject({ topic_id: null })
   })
 
   it('makes documents from clips, as quotes or as plain text', async () => {
@@ -141,7 +158,10 @@ describe('library', () => {
     const essay = (await call(`/docs/${target.id}/export?format=md`)).body as string
     expect(essay).toMatch(/My intro\.\n\nZebras have black and white stripes\.\n\n来源：/)
     expect((await call(`/docs/${target.id}/clips`)).body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
-    expect((await call(`/library/clips/${clipId}`)).body.usedBy.map((d: { id: string }) => d.id).sort()).toEqual([quoted.body.id, target.id].sort())
+    const used = (await call(`/library/clips/${clipId}`)).body
+    expect(used.usedBy.map((d: { id: string }) => d.id).sort()).toEqual([quoted.body.id, target.id].sort())
+    expect(used.used).toBe(2)
+    expect((await call('/library/clips?used=yes')).body.clips.map((c: { id: string }) => c.id)).toEqual([clipId])
     expect((await call(`/docs/${clipId}/clips/${clipId}`, 'POST', {})).status).toBe(404)
   })
 

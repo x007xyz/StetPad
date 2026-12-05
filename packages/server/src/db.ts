@@ -206,7 +206,8 @@ export class Store {
       create table if not exists clip_meta(doc_id text primary key, user_id text not null, url text not null, canonical_url text not null, site_name text not null default '', author text not null default '', published_at text not null default '', summary text not null default '', note text not null default '', processing text not null default '', read_at ${int}, type text not null default 'article', source text not null default '', cover text not null default '', topic_id text, clipped_at ${int} not null);
       create unique index if not exists clip_meta_url on clip_meta(user_id, canonical_url);
       create table if not exists topics(id text primary key, user_id text not null, name text not null, created_at ${int} not null);
-      create table if not exists clip_uses(doc_id text not null, clip_id text not null, created_at ${int} not null, primary key(doc_id, clip_id))
+      create table if not exists clip_uses(doc_id text not null, clip_id text not null, created_at ${int} not null, primary key(doc_id, clip_id));
+      create index if not exists clip_uses_clip on clip_uses(clip_id);
     `)
     // Columns added after the first release. Each statement fails harmlessly when the column exists.
     for (const stmt of [

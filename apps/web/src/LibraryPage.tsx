@@ -70,6 +70,10 @@ export function LibraryPage() {
   }, [view, used, type, source, q])
   useEffect(() => {
     void load()
+    // Clips arrive from the browser extension while this page may stay open.
+    const onFocus = (): void => { void load() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
   }, [load])
   // Keyword search follows typing; AI search runs on Enter.
   useEffect(() => {

@@ -1,17 +1,5 @@
-import { collectImageUrls } from '@stetpad/clip'
-import {
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  FilePlus2,
-  FileText,
-  Laptop,
-  Loader2,
-  Settings2,
-  Sparkles,
-  Unplug,
-} from 'lucide-react'
+import { blocksToMarkdown, collectImageUrls } from '@stetpad/clip'
+import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Laptop, Loader2, Settings2, Sparkles, Unplug } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { browser } from 'wxt/browser'
 import {
@@ -19,8 +7,9 @@ import {
   exchangePair,
   getMe,
   getModels,
-  listDocs,
-  listFolders,
+  isUnauthorized,
+  listTopics,
+  lookupClip,
   requestLocalPair,
   resolveProfile,
 } from '../../src/lib/api'
@@ -36,92 +25,97 @@ import {
   saveProfile,
   setPendingPair,
 } from '../../src/lib/storage'
+import { CLIP_TYPES } from '../../src/lib/types'
 import type {
-  ClipExecutionRequest,
-  ClipExecutionResult,
+  BodyMode,
+  ClipType,
   ClipperPrefs,
   ClipperProfile,
-  DocItem,
+  ClipSource,
   ExtractedPage,
-  FolderItem,
+  LibraryClip,
   ModelItem,
-  WorkflowKind,
+  PreparedClip,
+  ProcessOptions,
+  SaveClipRequest,
+  SaveClipResult,
+  TopicItem,
 } from '../../src/lib/types'
 
-const AI_PRESETS = [
-  { label: '融入当前文稿', instruction: '请阅读附件里的网页剪藏，将其中的核心事实与观点自然融入当前文档的合适位置（以修订形式插入）。' },
-  { label: '更新数据与论据', instruction: '请对比附件中的最新数据或论据，核查当前文档里的相关表述并提议更新修订。' },
-  { label: '提炼核心摘要', instruction: '请根据附件中的网页剪藏，在文档末尾提炼一份结构化的要点摘要（以修订形式插入）。' },
-  { label: '翻译并整理', instruction: '请将附件中的关键内容准确翻译为中文并整理成清晰的要点段落，以修订形式插入文档。' },
+const LANGS = ['简体中文', '繁體中文', 'English', '日本語', '한국어']
+const BODY_MODES: { id: BodyMode; label: string }[] = [
+  { id: 'original', label: '原文' },
+  { id: 'clean', label: 'AI 整理' },
+  { id: 'translate', label: 'AI 翻译' },
 ]
+
+type Reply<T> = { ok: true; result: T } | { ok: false; error: string; unauthorized?: boolean }
+type Saved = Extract<SaveClipResult, { ok: true }> & Pick<PreparedClip, 'uploadedImages' | 'skippedImages'>
 
 function isLocalOrigin(origin: string): boolean {
   try {
-    const u = new URL(origin)
-    return (u.protocol === 'http:' || u.protocol === 'https:') && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
+    const host = new URL(origin).hostname
+    return host === '127.0.0.1' || host === 'localhost'
   } catch {
     return false
   }
 }
 
+const field = 'w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-xs outline-none focus:border-[var(--ink)]'
+const fieldLabel = 'flex flex-col gap-0.5 text-[11px] text-[var(--muted)]'
+
 export function App() {
   const [view, setView] = useState<'loading' | 'connect' | 'clip' | 'done'>('loading')
   const [profiles, setProfiles] = useState<Partial<Record<'local', ClipperProfile>>>({})
-
-  // Connection state
   const [desktopDetected, setDesktopDetected] = useState<string | null>(null)
   const [manualCode, setManualCode] = useState('')
   const [showManual, setShowManual] = useState(false)
   const [connBusy, setConnBusy] = useState('')
   const [connError, setConnError] = useState('')
 
-  // Extraction state
   const [tabId, setTabId] = useState<number | null>(null)
   const [page, setPage] = useState<ExtractedPage | null>(null)
   const [extractError, setExtractError] = useState('')
   const [sourceKind, setSourceKind] = useState<'article' | 'selection'>('article')
   const [title, setTitle] = useState('')
   const [note, setNote] = useState('')
+  const [clipType, setClipType] = useState<ClipType | ''>('')
   const [showPreview, setShowPreview] = useState(false)
 
-  // Target workspace data
-  const [folders, setFolders] = useState<FolderItem[]>([])
-  const [docs, setDocs] = useState<DocItem[]>([])
+  const [topics, setTopics] = useState<TopicItem[]>([])
   const [models, setModels] = useState<ModelItem[]>([])
-  const [workflow, setWorkflow] = useState<WorkflowKind>('create')
-  const [folderId, setFolderId] = useState('')
-  const [docId, setDocId] = useState('')
-  const [docFilter, setDocFilter] = useState('')
+  const [topicId, setTopicId] = useState('')
   const [localizeImages, setLocalizeImages] = useState(true)
-  const [asSuggestion, setAsSuggestion] = useState(true)
-  const [runAiAfterCreate, setRunAiAfterCreate] = useState(false)
-  const [aiScope, setAiScope] = useState<'doc' | 'folder'>('doc')
-  const [aiInstruction, setAiInstruction] = useState(AI_PRESETS[0]!.instruction)
+  const [bodyMode, setBodyMode] = useState<BodyMode>('original')
+  const [lang, setLang] = useState('简体中文')
+  const [wantSummary, setWantSummary] = useState(false)
   const [modelId, setModelId] = useState('')
 
-  const [submitting, setSubmitting] = useState(false)
+  const [duplicate, setDuplicate] = useState<LibraryClip | null>(null)
+  const [prepared, setPrepared] = useState<PreparedClip | null>(null)
+  const [summary, setSummary] = useState('')
+  const [busy, setBusy] = useState<'' | 'prepare' | 'save'>('')
   const [submitError, setSubmitError] = useState('')
-  const [result, setResult] = useState<ClipExecutionResult | null>(null)
+  const [result, setResult] = useState<Saved | null>(null)
 
-  const activeProfile = profiles.local
 
-  const loadWorkspace = useCallback(async (raw: ClipperProfile, savedPrefs: ClipperPrefs) => {
+  /** The token was revoked or the app's data reset: forget it and pair again. */
+  const lostConnection = useCallback(async (message: string) => {
+    await removeProfile('local')
+    setProfiles({})
+    setConnError(message)
+    setView('connect')
+  }, [])
+
+  const loadWorkspace = useCallback(async (raw: ClipperProfile, savedPrefs: ClipperPrefs, url?: string) => {
     const p = await resolveProfile(raw)
-    if (p.baseUrl !== raw.baseUrl) {
-      setProfiles((cur) => ({ ...cur, [p.id]: p }))
-    }
-    const md = await getModels(p)
+    if (p.baseUrl !== raw.baseUrl) setProfiles((cur) => ({ ...cur, [p.id]: p }))
+    const [md, tp, dup] = await Promise.all([getModels(p), listTopics(p), url ? lookupClip(p, url) : Promise.resolve({ clip: null })])
     setModels(md.models)
     setModelId((cur) => cur || savedPrefs.modelId || md.default || md.models[0]?.id || '')
-
-    const [fl, dl] = await Promise.all([listFolders(p), listDocs(p)])
-    setFolders(fl)
-    setDocs(dl)
-    setFolderId((cur) => (fl.some((f) => f.id === (cur || savedPrefs.folderId)) ? cur || savedPrefs.folderId : ''))
-    setDocId((cur) => {
-      const want = cur || savedPrefs.docId
-      return dl.some((d) => d.id === want) ? want : dl[0]?.id ?? ''
-    })
+    setTopics(tp.topics)
+    setTopicId(tp.topics.some((t) => t.id === savedPrefs.topicId) ? savedPrefs.topicId : '')
+    setDuplicate(dup.clip)
   }, [])
 
   const bootstrap = useCallback(async () => {
@@ -132,10 +126,10 @@ export function App() {
       discoverDesktopUrl(),
     ])
     setDesktopDetected(desk)
-    setWorkflow(pfs.workflow)
     setLocalizeImages(pfs.localizeImages)
-    setAsSuggestion(pfs.asSuggestion)
-    setAiScope(pfs.aiScope)
+    setBodyMode(pfs.bodyMode)
+    setLang(pfs.lang)
+    setWantSummary(pfs.summary)
 
     // Complete pending PKCE pairing if user already approved in another tab or desktop dialog.
     let updatedProfs = { ...profs }
@@ -167,27 +161,28 @@ export function App() {
     }
     setView('clip')
 
-    // Run tab extraction and workspace loading concurrently.
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true })
+    let url: string | undefined
     if (tab?.id) {
       setTabId(tab.id)
-      void extractActiveTab(tab.id)
-        .then((extracted) => {
-          setPage(extracted)
-          setTitle(extracted.title)
-          setSourceKind(extracted.hasSelection ? 'selection' : 'article')
-        })
-        .catch((err) => {
-          setExtractError(err instanceof Error ? err.message : '无法读取当前页面')
-        })
+      try {
+        const extracted = await extractActiveTab(tab.id)
+        setPage(extracted)
+        setTitle(extracted.title)
+        setSourceKind(extracted.hasSelection ? 'selection' : 'article')
+        url = extracted.url
+      } catch (err) {
+        setExtractError(err instanceof Error ? err.message : '无法读取当前页面')
+      }
     }
 
     try {
-      await loadWorkspace(updatedProfs.local, pfs)
+      await loadWorkspace(updatedProfs.local, pfs, url)
     } catch (err) {
+      if (isUnauthorized(err)) return lostConnection((err as Error).message)
       setSubmitError(err instanceof Error ? err.message : '连接 Stetpad 失败，请检查服务是否启动')
     }
-  }, [loadWorkspace])
+  }, [loadWorkspace, lostConnection])
 
   useEffect(() => {
     void bootstrap()
@@ -292,56 +287,108 @@ export function App() {
 
   const imageCount = useMemo(() => collectImageUrls(activeBlocks).length, [activeBlocks])
   const charCount = useMemo(() => activeMarkdown.trim().length, [activeMarkdown])
+  const needsAi = bodyMode !== 'original' || wantSummary
+  const preview = useMemo(() => (prepared ? blocksToMarkdown(prepared.blocks) : activeMarkdown), [prepared, activeMarkdown])
 
-  const filteredDocs = useMemo(() => {
-    const q = docFilter.trim().toLowerCase()
-    return q ? docs.filter((d) => d.title.toLowerCase().includes(q)) : docs
-  }, [docs, docFilter])
+  // A preview stands for one set of options; changing them asks for a new one.
+  useEffect(() => {
+    setPrepared(null)
+  }, [bodyMode, lang, wantSummary, modelId, sourceKind, localizeImages])
 
-  const submit = async () => {
-    if (!page || !tabId || !activeProfile) return
-    setSubmitting(true)
+  const source = (): ClipSource | null =>
+    page && tabId !== null
+      ? {
+          tabId,
+          title: title.trim() || page.title,
+          url: page.url,
+          author: page.author,
+          siteName: page.siteName,
+          publishedAt: page.publishedAt,
+          blocks: activeBlocks,
+          localizeImages,
+        }
+      : null
+
+  /** Sends a request to the background script; a lost connection sends the user back to pairing. */
+  const call = async <T,>(msg: Record<string, unknown>): Promise<T | null> => {
+    const res = (await browser.runtime.sendMessage(msg)) as Reply<T> | undefined
+    if (res?.ok) return res.result
+    if (res && 'unauthorized' in res && res.unauthorized) {
+      await lostConnection(res.error)
+      return null
+    }
+    throw new Error(res?.error || '操作失败')
+  }
+
+  const prepare = async (src: ClipSource): Promise<PreparedClip | null> => {
+    const options: ProcessOptions = { body: bodyMode, lang, summary: wantSummary, modelId: modelId || undefined }
+    await savePrefs({ topicId, localizeImages, bodyMode, lang, summary: wantSummary, modelId })
+    const out = await call<PreparedClip>({ type: 'stetpad:prepare', source: src, options })
+    if (out) {
+      setPrepared(out)
+      setSummary(out.summary ?? '')
+      if (out.title !== src.title) setTitle(out.title)
+    }
+    return out
+  }
+
+  const runPreview = async () => {
+    const src = source()
+    if (!src) return
+    setBusy('prepare')
     setSubmitError('')
     try {
-      const payload: ClipExecutionRequest = {
-        tabId,
-        profileId: activeProfile.id,
-        workflow,
-        sourceKind,
-        title: title.trim() || page.title,
+      await prepare(src)
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'AI 处理失败')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const save = async () => {
+    const src = source()
+    if (!src) return
+    setBusy('save')
+    setSubmitError('')
+    try {
+      const ready = prepared ?? (await prepare(src))
+      if (!ready) return
+      if (!prepared && ready.aiError) return // Show the AI error with the original content first.
+      const req: SaveClipRequest = {
+        source: src,
+        prepared: {
+          title: title.trim() || ready.title,
+          blocks: ready.blocks,
+          summary: wantSummary ? summary.trim() || undefined : undefined,
+          processing: ready.processing,
+        },
+        topicId: topicId || undefined,
+        type: clipType || undefined,
         note,
-        url: page.url,
-        author: page.author,
-        siteName: page.siteName,
-        publishedAt: page.publishedAt,
-        blocks: activeBlocks,
-        markdown: activeMarkdown,
-        folderId: folderId || undefined,
-        docId: docId || undefined,
-        localizeImages,
-        asSuggestion,
-        runAiAfterCreate: workflow === 'create' ? runAiAfterCreate : false,
-        aiScope,
-        aiInstruction,
-        modelId: modelId || undefined,
+        replace: duplicate?.id,
       }
-      const res = (await browser.runtime.sendMessage({ type: 'stetpad:clip', payload })) as
-        | { ok: true; result: ClipExecutionResult }
-        | { ok: false; error: string }
-      if (!res?.ok) throw new Error(res?.error || '保存失败')
-      setResult(res.result)
+      await savePrefs({ topicId, localizeImages })
+      const res = await call<SaveClipResult>({ type: 'stetpad:save', save: req })
+      if (!res) return
+      if (!res.ok) {
+        setDuplicate(res.duplicate)
+        return
+      }
+      setResult({ ...res, uploadedImages: ready.uploadedImages, skippedImages: ready.skippedImages })
+      setDuplicate(null)
+      setPrepared(null)
       setView('done')
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : '操作失败')
+      setSubmitError(err instanceof Error ? err.message : '保存失败')
     } finally {
-      setSubmitting(false)
+      setBusy('')
     }
   }
 
   const openInStetpad = async () => {
     if (!result) return
-    const q = result.docId ? `doc=${encodeURIComponent(result.docId)}` : result.folderId ? `folder=${encodeURIComponent(result.folderId)}` : ''
-    await browser.tabs.create({ url: `stetpad://open${q ? '?' + q : ''}` })
+    await browser.tabs.create({ url: `stetpad://open?clip=${encodeURIComponent(result.clip.id)}` })
   }
 
   if (view === 'loading') {
@@ -451,42 +498,28 @@ export function App() {
   }
 
   if (view === 'done' && result) {
+    const topic = topics.find((t) => t.id === result.clip.topic_id)
     return (
       <div className="flex min-h-[460px] flex-col items-center justify-center gap-3 p-6 text-center">
         <CheckCircle2 className="size-10 text-[var(--ok)]" />
-        <h2 className="m-0 text-base font-bold">
-          {result.workflow === 'ai'
-            ? 'AI 已开始处理剪藏内容'
-            : result.workflow === 'append'
-              ? result.changeId
-                ? '已作为修订建议插入文档'
-                : '已追加到目标文档'
-              : '已保存到 Stetpad'}
-        </h2>
+        <h2 className="m-0 text-base font-bold">{result.replaced ? '已覆盖资料库里的这个网页' : '已保存到资料库'}</h2>
         <p className="m-0 text-xs text-[var(--muted)]">
+          {topic ? `放在主题“${topic.name}”。` : '资料库里标为未读。'}
           {result.uploadedImages > 0 && `已转存 ${result.uploadedImages} 张图片。`}
           {result.skippedImages > 0 && `${result.skippedImages} 张图片保留原链接。`}
-          {result.runId && ' AI 正在后台生成待审阅修订建议。'}
         </p>
         {!!result.omittedBlockCount && (
           <p role="alert" className="m-0 rounded-lg border border-[var(--border)] bg-[var(--soft)] p-2 text-xs text-[var(--ink)]">
             {clipOverflowNotice(result.omittedBlockCount)}
           </p>
         )}
-        {result.aiError && (
-          <p role="alert" className="m-0 rounded-lg border border-[var(--border)] bg-[var(--soft)] p-2 text-xs text-[var(--ink)]">
-            <span className="font-medium">AI 提炼没有启动</span>
-            <br />
-            {result.aiError}
-          </p>
-        )}
         <div className="mt-2 flex gap-2">
           <button
             type="button"
-            onClick={() => setView('clip')}
+            onClick={() => window.close()}
             className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--soft)]"
           >
-            继续剪藏
+            关闭
           </button>
           <button
             type="button"
@@ -501,21 +534,16 @@ export function App() {
     )
   }
 
-  const canSubmit =
-    !!page &&
-    activeBlocks.length > 0 &&
-    !submitting &&
-    (workflow === 'create' ||
-      (workflow === 'append' && !!docId) ||
-      (workflow === 'ai' && !!aiInstruction.trim() && (aiScope === 'doc' ? !!docId : !!folderId)))
+  const canSubmit = !!page && activeBlocks.length > 0 && !busy
+  const seg = (active: boolean) =>
+    `rounded-md px-2.5 py-0.5 font-medium ${active ? 'bg-[var(--card)] text-[var(--ink)] shadow-xs' : 'text-[var(--muted)]'}`
 
   return (
     <div className="flex flex-col gap-2.5 p-3.5">
-      {/* Header with dual-profile switcher */}
       <header className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2.5">
         <div className="flex items-center gap-2">
           <StetpadLogo />
-          <span className="text-sm font-bold tracking-tight">Stetpad</span>
+          <span className="text-sm font-bold tracking-tight">Stetpad 资料库</span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -549,26 +577,21 @@ export function App() {
         </div>
       ) : (
         <>
-          {/* Source mode + title + note */}
+          {duplicate && (
+            <div role="alert" className="rounded-lg border border-[var(--border)] bg-[var(--soft)] p-2 text-xs text-[var(--ink)]">
+              <p className="m-0 font-medium">资料库里已经有这个网页</p>
+              <p className="m-0 mt-0.5 text-[var(--muted)]">
+                “{duplicate.title}”。保存会用这次的内容覆盖它的正文和标题，备注、主题、类型、阅读状态和引用记录保留。
+              </p>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2">
             <div className="flex rounded-lg border border-[var(--border)] bg-[var(--soft)] p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setSourceKind('article')}
-                className={`rounded-md px-2.5 py-0.5 font-medium ${
-                  sourceKind === 'article' ? 'bg-[var(--card)] text-[var(--ink)] shadow-xs' : 'text-[var(--muted)]'
-                }`}
-              >
+              <button type="button" onClick={() => setSourceKind('article')} className={seg(sourceKind === 'article')}>
                 智能正文 ({page.articleBlocks.length})
               </button>
-              <button
-                type="button"
-                disabled={!page.hasSelection}
-                onClick={() => setSourceKind('selection')}
-                className={`rounded-md px-2.5 py-0.5 font-medium ${
-                  sourceKind === 'selection' ? 'bg-[var(--card)] text-[var(--ink)] shadow-xs' : 'text-[var(--muted)]'
-                }`}
-              >
+              <button type="button" disabled={!page.hasSelection} onClick={() => setSourceKind('selection')} className={seg(sourceKind === 'selection')}>
                 当前选区 ({page.selectionBlocks.length})
               </button>
             </div>
@@ -585,245 +608,132 @@ export function App() {
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="文档标题"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-semibold outline-none focus:border-[var(--ink)]"
+            placeholder="资料标题"
+            aria-label="资料标题"
+            className={`${field} py-1.5 font-semibold`}
           />
+
+          <div className="flex items-center gap-2">
+            <div className="flex rounded-lg border border-[var(--border)] bg-[var(--soft)] p-0.5 text-xs" role="group" aria-label="正文">
+              {BODY_MODES.map((m) => (
+                <button key={m.id} type="button" aria-pressed={bodyMode === m.id} onClick={() => setBodyMode(m.id)} className={seg(bodyMode === m.id)}>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {bodyMode === 'translate' && (
+              <select aria-label="翻译成" value={lang} onChange={(e) => setLang(e.target.value)} className={`${field} w-auto`}>
+                {LANGS.map((l) => (
+                  <option key={l} value={l}>{l}</option>
+                ))}
+              </select>
+            )}
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-xs">
+            <input type="checkbox" checked={wantSummary} onChange={(e) => setWantSummary(e.target.checked)} />
+            <span>AI 生成简介</span>
+          </label>
+          {needsAi && (
+            <label className={fieldLabel}>
+              <span>模型</span>
+              <select value={modelId} onChange={(e) => setModelId(e.target.value)} className={field}>
+                {models.length === 0 && <option value="">没有可用的模型，请先在桌面端设置里配置密钥</option>}
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {prepared?.aiError && (
+            <p role="alert" className="m-0 rounded-lg border border-[var(--border)] bg-[var(--soft)] p-2 text-xs text-[var(--ink)]">
+              <span className="font-medium">AI 处理失败，可以先保存原文</span>
+              <br />
+              {prepared.aiError}
+            </p>
+          )}
+          {prepared && !prepared.aiError && needsAi && (
+            <p className="m-0 text-[11px] text-[var(--muted)]">已生成 AI 结果，下面是预览，确认后再保存。</p>
+          )}
+          {(wantSummary || summary) && prepared && (
+            <label className={fieldLabel}>
+              <span>简介</span>
+              <textarea value={summary} onChange={(e) => setSummary(e.target.value)} rows={3} className={field} />
+            </label>
+          )}
+          {(showPreview || (prepared && needsAi)) && (
+            <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-[var(--border)] bg-[var(--card)] p-2 font-sans text-[11px] text-[var(--muted)]">
+              {preview.slice(0, 3000)}
+            </pre>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className={fieldLabel}>
+              <span>主题</span>
+              <select value={topicId} onChange={(e) => setTopicId(e.target.value)} className={field}>
+                <option value="">无主题</option>
+                {topics.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className={fieldLabel}>
+              <span>类型</span>
+              <select value={clipType} onChange={(e) => setClipType(e.target.value as ClipType | '')} className={field}>
+                <option value="">自动识别</option>
+                {CLIP_TYPES.map((t) => (
+                  <option key={t.value} value={t.value}>{t.label}</option>
+                ))}
+              </select>
+            </label>
+          </div>
           <input
             type="text"
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="添加随手批注（可选，将作为高亮备注附在开头）…"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-xs outline-none focus:border-[var(--ink)]"
+            placeholder="备注（可选）"
+            aria-label="备注"
+            className={field}
           />
+          <label className="flex cursor-pointer items-center gap-2 text-xs">
+            <input type="checkbox" checked={localizeImages} onChange={(e) => setLocalizeImages(e.target.checked)} />
+            <span>把图片保存到本机</span>
+          </label>
 
-          {showPreview && (
-            <pre className="m-0 max-h-28 overflow-auto whitespace-pre-wrap rounded-lg border border-[var(--border)] bg-[var(--card)] p-2 font-sans text-[11px] text-[var(--muted)]">
-              {activeMarkdown.slice(0, 1200)}
-            </pre>
-          )}
+          {submitError && <p role="alert" className="m-0 text-xs text-[var(--accent)]">{submitError}</p>}
 
-          {/* Workflow Tabs */}
-          <div className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--border)] bg-[var(--soft)] p-1 text-xs font-medium">
-            {[
-              { id: 'create' as const, label: '新建文档', Icon: FilePlus2 },
-              { id: 'append' as const, label: '追加到文档', Icon: FileText },
-              { id: 'ai' as const, label: '交给 AI', Icon: Sparkles },
-            ].map(({ id, label, Icon }) => (
+          <div className="flex gap-2">
+            {duplicate && (
               <button
-                key={id}
                 type="button"
-                onClick={() => setWorkflow(id)}
-                className={`flex items-center justify-center gap-1 rounded-lg py-1.5 ${
-                  workflow === id ? 'bg-[var(--card)] text-[var(--ink)] shadow-xs' : 'text-[var(--muted)] hover:text-[var(--ink)]'
-                }`}
+                onClick={() => window.close()}
+                className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs font-medium hover:bg-[var(--soft)]"
               >
-                <Icon className="size-3.5" />
-                <span>{label}</span>
+                取消
               </button>
-            ))}
-          </div>
-
-          {/* Workflow Body */}
-          <div className="flex flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
-            <div className="grid grid-cols-1 gap-2">
-              {workflow === 'create' || (workflow === 'ai' && aiScope === 'folder') ? (
-                <label className="flex flex-col gap-0.5 text-[11px] text-[var(--muted)]">
-                  <span>资料夹</span>
-                  <select
-                    value={folderId}
-                    onChange={(e) => setFolderId(e.target.value)}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--paper)] px-2 py-1 text-xs text-[var(--ink)] outline-none"
-                  >
-                    {workflow === 'create' ? <option value="">根目录</option> : <option value="">请选择资料夹…</option>}
-                    {folders.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : (
-                <label className="flex flex-col gap-0.5 text-[11px] text-[var(--muted)]">
-                  <span>筛选文档</span>
-                  <input
-                    type="text"
-                    value={docFilter}
-                    onChange={(e) => setDocFilter(e.target.value)}
-                    placeholder="搜索标题…"
-                    className="rounded-lg border border-[var(--border)] bg-[var(--paper)] px-2 py-1 text-xs text-[var(--ink)] outline-none"
-                  />
-                </label>
-              )}
-            </div>
-
-            {workflow === 'create' && (
-              <>
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={localizeImages}
-                    onChange={(e) => setLocalizeImages(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span>转存图片到 Stetpad（防止外链防盗链裂图）</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={runAiAfterCreate}
-                    onChange={(e) => setRunAiAfterCreate(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span>保存后让 AI 提炼要点并生成修订建议</span>
-                </label>
-                {runAiAfterCreate && models.length > 0 && (
-                  <select
-                    value={modelId}
-                    onChange={(e) => setModelId(e.target.value)}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--paper)] px-2 py-1 text-xs outline-none"
-                  >
-                    {models.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                        {m.verified ? '' : '（未验证）'}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </>
             )}
-
-            {workflow === 'append' && (
-              <>
-                <label className="flex flex-col gap-0.5 text-[11px] text-[var(--muted)]">
-                  <span>目标文档</span>
-                  <select
-                    value={docId}
-                    onChange={(e) => setDocId(e.target.value)}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--paper)] px-2 py-1 text-xs text-[var(--ink)] outline-none"
-                  >
-                    {filteredDocs.length === 0 && <option value="">当前空间暂无文档</option>}
-                    {filteredDocs.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={asSuggestion}
-                    onChange={(e) => setAsSuggestion(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span>作为待审阅修订插入（推荐，可在正文逐条接受）</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={localizeImages}
-                    onChange={(e) => setLocalizeImages(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span>转存图片到 Stetpad</span>
-                </label>
-              </>
-            )}
-
-            {workflow === 'ai' && (
-              <>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex rounded-lg border border-[var(--border)] bg-[var(--paper)] p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setAiScope('doc')}
-                      className={`rounded-md px-2 py-0.5 ${aiScope === 'doc' ? 'bg-[var(--soft)] font-semibold' : 'text-[var(--muted)]'}`}
-                    >
-                      单篇文档
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAiScope('folder')}
-                      className={`rounded-md px-2 py-0.5 ${aiScope === 'folder' ? 'bg-[var(--soft)] font-semibold' : 'text-[var(--muted)]'}`}
-                    >
-                      整个资料夹
-                    </button>
-                  </div>
-                  <select
-                    value={modelId}
-                    onChange={(e) => setModelId(e.target.value)}
-                    className="min-w-0 max-w-[190px] rounded-lg border border-[var(--border)] bg-[var(--paper)] px-2 py-1 text-xs outline-none"
-                  >
-                    {models.length === 0 && <option value="">请先配置模型密钥</option>}
-                    {models.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                        {m.verified ? '' : '（未验证）'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {aiScope === 'doc' && (
-                  <select
-                    value={docId}
-                    onChange={(e) => setDocId(e.target.value)}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--paper)] px-2 py-1 text-xs outline-none"
-                  >
-                    {filteredDocs.length === 0 && <option value="">当前空间暂无文档</option>}
-                    {filteredDocs.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.title}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <div className="flex flex-wrap gap-1">
-                  {AI_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => setAiInstruction(p.instruction)}
-                      className="rounded-full border border-[var(--border)] bg-[var(--paper)] px-2 py-0.5 text-[11px] hover:bg-[var(--soft)]"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-                <textarea
-                  rows={2}
-                  value={aiInstruction}
-                  onChange={(e) => setAiInstruction(e.target.value)}
-                  placeholder="告诉 AI 如何利用这段网页资料修改目标文档…"
-                  className="w-full resize-none rounded-lg border border-[var(--border)] bg-[var(--paper)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--ink)]"
-                />
-              </>
+            {needsAi && !prepared ? (
+              <button
+                type="button"
+                disabled={!canSubmit || models.length === 0}
+                onClick={() => void runPreview()}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                {busy === 'prepare' ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                <span>{busy === 'prepare' ? 'AI 处理中…' : 'AI 处理并预览'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!canSubmit}
+                onClick={() => void save()}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                {busy === 'save' && <Loader2 className="size-3.5 animate-spin" />}
+                <span>{duplicate ? '覆盖已有资料' : prepared?.aiError ? '保存原文到资料库' : '保存到资料库'}</span>
+              </button>
             )}
           </div>
-
-          {submitError && <p className="m-0 text-xs text-[var(--accent)]">{submitError}</p>}
-
-          <button
-            type="button"
-            disabled={!canSubmit}
-            onClick={() => void submit()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)]"
-          >
-            {submitting && <Loader2 className="size-3.5 animate-spin" />}
-            <span>
-              {submitting
-                ? '正在处理…'
-                : workflow === 'ai'
-                  ? '发送给 AI 生成修订建议'
-                  : workflow === 'append'
-                    ? asSuggestion
-                      ? '以修订建议插入文档'
-                      : '直接追加到文档'
-                    : '剪藏并新建文档'}
-            </span>
-          </button>
         </>
       )}
     </div>

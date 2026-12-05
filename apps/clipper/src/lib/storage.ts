@@ -7,12 +7,11 @@ const PENDING_PAIR_KEY = 'stetpad.pendingPair'
 
 const DEFAULT_PREFS: ClipperPrefs = {
   activeProfile: 'local',
-  workflow: 'create',
-  folderId: '',
-  docId: '',
+  topicId: '',
   localizeImages: true,
-  asSuggestion: true,
-  aiScope: 'doc',
+  bodyMode: 'original',
+  lang: '简体中文',
+  summary: false,
   modelId: '',
 }
 

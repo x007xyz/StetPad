@@ -46,15 +46,22 @@ export interface TopicItem {
   name: string
 }
 
+export type ClipType = 'article' | 'video' | 'tool' | 'post' | 'paper' | 'other'
+export const CLIP_TYPES: { value: ClipType; label: string }[] = [
+  { value: 'article', label: '文章' }, { value: 'video', label: '视频' }, { value: 'tool', label: '工具' },
+  { value: 'post', label: '帖子' }, { value: 'paper', label: '论文' }, { value: 'other', label: '其他' },
+]
+
 /** A clip as the library API returns it. */
 export interface LibraryClip {
   id: string
   title: string
   url: string
   site_name: string
-  status: 'inbox' | 'filed' | 'archived'
+  read: boolean
+  type: ClipType
+  source: string
   topic_id: string | null
-  tags: string[]
   note?: string
   created_at: number
 }
@@ -101,7 +108,8 @@ export interface SaveClipRequest {
   source: ClipSource
   prepared: Omit<PreparedClip, 'uploadedImages' | 'skippedImages' | 'aiError'>
   topicId?: string
-  tags: string[]
+  /** Left out, Stetpad guesses it from the page. */
+  type?: ClipType
   note: string
   /** Id of the clip with the same URL that this save may overwrite. */
   replace?: string

@@ -25,8 +25,10 @@ import {
   saveProfile,
   setPendingPair,
 } from '../../src/lib/storage'
+import { CLIP_TYPES } from '../../src/lib/types'
 import type {
   BodyMode,
+  ClipType,
   ClipperPrefs,
   ClipperProfile,
   ClipSource,
@@ -77,7 +79,7 @@ export function App() {
   const [sourceKind, setSourceKind] = useState<'article' | 'selection'>('article')
   const [title, setTitle] = useState('')
   const [note, setNote] = useState('')
-  const [tagsText, setTagsText] = useState('')
+  const [clipType, setClipType] = useState<ClipType | ''>('')
   const [showPreview, setShowPreview] = useState(false)
 
   const [topics, setTopics] = useState<TopicItem[]>([])
@@ -362,7 +364,7 @@ export function App() {
           processing: ready.processing,
         },
         topicId: topicId || undefined,
-        tags: tagsText.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+        type: clipType || undefined,
         note,
         replace: duplicate?.id,
       }
@@ -502,7 +504,7 @@ export function App() {
         <CheckCircle2 className="size-10 text-[var(--ok)]" />
         <h2 className="m-0 text-base font-bold">{result.replaced ? '已覆盖资料库里的这个网页' : '已保存到资料库'}</h2>
         <p className="m-0 text-xs text-[var(--muted)]">
-          {topic ? `放在主题“${topic.name}”。` : '放在“待整理”，记得去资料库归类。'}
+          {topic ? `放在主题“${topic.name}”。` : '资料库里标为未读。'}
           {result.uploadedImages > 0 && `已转存 ${result.uploadedImages} 张图片。`}
           {result.skippedImages > 0 && `${result.skippedImages} 张图片保留原链接。`}
         </p>
@@ -579,7 +581,7 @@ export function App() {
             <div role="alert" className="rounded-lg border border-[var(--border)] bg-[var(--soft)] p-2 text-xs text-[var(--ink)]">
               <p className="m-0 font-medium">资料库里已经有这个网页</p>
               <p className="m-0 mt-0.5 text-[var(--muted)]">
-                “{duplicate.title}”。保存会用这次的内容覆盖它的正文和标题，备注、主题、标签和引用记录保留。
+                “{duplicate.title}”。保存会用这次的内容覆盖它的正文和标题，备注、主题、类型、阅读状态和引用记录保留。
               </p>
             </div>
           )}
@@ -669,15 +671,20 @@ export function App() {
             <label className={fieldLabel}>
               <span>主题</span>
               <select value={topicId} onChange={(e) => setTopicId(e.target.value)} className={field}>
-                <option value="">待整理</option>
+                <option value="">无主题</option>
                 {topics.map((t) => (
                   <option key={t.id} value={t.id}>{t.name}</option>
                 ))}
               </select>
             </label>
             <label className={fieldLabel}>
-              <span>标签</span>
-              <input value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="用逗号分隔" className={field} />
+              <span>类型</span>
+              <select value={clipType} onChange={(e) => setClipType(e.target.value as ClipType | '')} className={field}>
+                <option value="">自动识别</option>
+                {CLIP_TYPES.map((t) => (
+                  <option key={t.value} value={t.value}>{t.label}</option>
+                ))}
+              </select>
             </label>
           </div>
           <input

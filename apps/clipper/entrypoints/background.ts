@@ -76,7 +76,7 @@ async function storeClip(req: SaveClipRequest): Promise<SaveClipResult> {
       summary: prepared.summary,
       processing: prepared.processing,
       topicId: req.topicId || undefined,
-      tags: req.tags,
+      type: req.type,
       ...(req.replace ? { replace: req.replace } : {}),
     })
     // An overwrite keeps the note already written in Stetpad.
@@ -179,9 +179,9 @@ export default defineBackground(() => {
           }
           // The menu saves the original page; AI processing and overwrites need the popup.
           const prepared = await prepareClip(source, { body: 'original', summary: false })
-          const save = { source, prepared, topicId: prefs.topicId || undefined, tags: [], note: '' }
+          const save = { source, prepared, topicId: prefs.topicId || undefined, note: '' }
           const result = await storeClip(save).catch(async (err) => {
-            // The last-used topic was deleted: save to the inbox instead.
+            // The last-used topic was deleted: save without a topic instead.
             if (!(err instanceof ApiError && err.status === 404 && save.topicId)) throw err
             await savePrefs({ topicId: '' })
             return storeClip({ ...save, topicId: undefined })

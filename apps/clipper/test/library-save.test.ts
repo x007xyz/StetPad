@@ -18,7 +18,7 @@ const source = {
   tabId: 1, title: 'Clip', url: 'https://example.com/a', siteName: 'Example', localizeImages: false,
   blocks: [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'Body' }] }],
 }
-const clip = { id: 'c1', title: 'Clip', url: 'https://example.com/a', site_name: 'Example', status: 'inbox', topic_id: null, tags: [], created_at: 1 }
+const clip = { id: 'c1', title: 'Clip', url: 'https://example.com/a', site_name: 'Example', read: false, type: 'article', source: 'Example', topic_id: null, created_at: 1 }
 
 async function setup(handler: (url: string, init?: RequestInit) => Response) {
   vi.resetModules()
@@ -31,7 +31,7 @@ async function setup(handler: (url: string, init?: RequestInit) => Response) {
   return { fetchMock, send: (msg: unknown) => addListener.mock.calls[0]![0](msg) }
 }
 
-it('saves into the library with topic, tags and note, and reports duplicates', async () => {
+it('saves into the library with topic, type and note, and reports duplicates', async () => {
   let dup = false
   const { fetchMock, send } = await setup((url, init) => {
     if (url.endsWith('/api/library/clips') && dup) return Response.json({ error: 'duplicate', clip }, { status: 409 })
@@ -41,10 +41,11 @@ it('saves into the library with topic, tags and note, and reports duplicates', a
   })
   const prepared = (await send({ type: 'stetpad:prepare', source, options: { body: 'original', summary: false } })).result
   expect(prepared).toMatchObject({ processing: 'original', blocks: source.blocks })
-  const save = { source, prepared, topicId: 't1', tags: ['a', 'b'], note: 'why' }
+  const save = { source, prepared, topicId: 't1', type: 'video' as const, note: 'why' }
   expect(await send({ type: 'stetpad:save', save })).toMatchObject({ ok: true, result: { ok: true, clip: { id: 'c1' } } })
   const body = JSON.parse(String(fetchMock.mock.calls.find(([u]) => u.endsWith('/api/library/clips'))![1]?.body))
-  expect(body).toMatchObject({ url: source.url, topicId: 't1', tags: ['a', 'b'], siteName: 'Example' })
+  expect(body).toMatchObject({ url: source.url, topicId: 't1', type: 'video', siteName: 'Example' })
+  expect(body).not.toHaveProperty('tags')
   expect(body.replace).toBeUndefined()
   expect(fetchMock.mock.calls.some(([u, i]) => u.endsWith('/api/library/clips/c1') && JSON.parse(String(i?.body)).note === 'why')).toBe(true)
   expect(fetchMock.mock.calls.some(([u]) => /\/api\/(import|docs)\//.test(u))).toBe(false)
@@ -69,7 +70,7 @@ it('uses the AI result and forgets a revoked token', async () => {
       : Response.json({ error: 'unauthorized' }, { status: 401 }))
   const out = await send({ type: 'stetpad:prepare', source, options: { body: 'translate', lang: 'English', summary: true } })
   expect(out.result).toMatchObject({ title: 'Translated', summary: 'Intro', processing: 'translate:English' })
-  const save = { source, prepared: out.result, tags: [], note: '' }
+  const save = { source, prepared: out.result, note: '' }
   expect(await send({ type: 'stetpad:save', save })).toMatchObject({ ok: false, unauthorized: true, error: '连接已失效，请重新连接 Stetpad' })
   expect(set).toHaveBeenCalledWith({ 'stetpad.profiles': {} })
 })

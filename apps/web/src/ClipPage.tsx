@@ -1,6 +1,6 @@
-import { Archive, ArrowLeft, ExternalLink, FilePlus2, FileText, Inbox, ListChecks, Trash2 } from 'lucide-react'
+import { ArrowLeft, Circle, ExternalLink, FilePlus2, FileText, ListChecks, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, ApiError, fmtTime, post, type ClipDetail, type DocMeta, type Topic } from './api'
+import { api, ApiError, CLIP_TYPES, fmtTime, post, type ClipDetail, type DocMeta, type Topic } from './api'
 import { go } from './App'
 import { ClipBlockView } from './ClipBlocks'
 import { confirmAction } from './components/confirm'
@@ -13,7 +13,7 @@ import { SidebarToggle, useWorkspace } from './Shell'
 
 type ImportMode = 'quote' | 'plain'
 
-/** 资料: a clipped page, read-only. Only its title, note, topic, tags and status can change. */
+/** 资料: a clipped page, read-only. Only its title, note, topic, type and read state can change. */
 export function ClipPage({ id }: { id: string }) {
   const { docs, notify, reloadLibrary, reload } = useWorkspace()
   const [clip, setClip] = useState<ClipDetail | null>(null)
@@ -32,10 +32,16 @@ export function ClipPage({ id }: { id: string }) {
       setClip(c)
       setTopics(t.topics)
       document.title = `${c.title} · Stetpad`
+      // Opening a clip reads it.
+      if (!c.read) {
+        await api(`/library/clips/${id}`, { method: 'PATCH', body: JSON.stringify({ read: true }) }).catch(() => null)
+        if (my === seq.current) setClip((cur) => cur && { ...cur, read: true })
+        void reloadLibrary()
+      }
     } catch {
       if (my === seq.current) setMissing(true)
     }
-  }, [id])
+  }, [id, reloadLibrary])
   useEffect(() => {
     void load()
   }, [load])
@@ -83,9 +89,7 @@ export function ClipPage({ id }: { id: string }) {
         <Button variant="outline" size="sm" onClick={() => setImporting('new')}><FilePlus2 />新建文章</Button>
         <Button variant="outline" size="sm" onClick={() => setImporting('existing')}><FileText />插入到文章</Button>
         <Button variant="ghost" size="icon" aria-label="打开原网页" asChild><a href={clip.url} target="_blank" rel="noreferrer noopener"><ExternalLink /></a></Button>
-        {clip.status === 'archived'
-          ? <Button variant="ghost" size="icon" aria-label="移回待整理" onClick={() => void patch({ status: clip.topic_id ? 'filed' : 'inbox' })}><Inbox /></Button>
-          : <Button variant="ghost" size="icon" aria-label="归档" onClick={() => void patch({ status: 'archived' })}><Archive /></Button>}
+        {clip.read && <Button variant="ghost" size="icon" aria-label="标为未读" title="标为未读" onClick={() => { void patch({ read: false }); go({ page: 'library' }) }}><Circle /></Button>}
         <Button variant="destructive" size="icon" aria-label="删除资料" onClick={() => void remove()}><Trash2 /></Button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto">
@@ -105,25 +109,21 @@ export function ClipPage({ id }: { id: string }) {
             {clip.processing ? <> · {clip.processing === 'clean' ? 'AI 整理' : clip.processing.startsWith('translate') ? 'AI 翻译' : clip.processing}</> : null}
           </p>
           <div className="mt-3 grid gap-2 rounded-lg border border-border p-3 text-sm sm:grid-cols-[5rem_1fr]">
-            <span className="muted">状态</span>
-            <span>{clip.status === 'inbox' ? '待整理' : clip.status === 'filed' ? '已归类' : '已归档'}</span>
+            <span className="muted">类型</span>
+            <Select size="sm" aria-label="类型" value={clip.type} onValueChange={(v) => void patch({ type: v })} options={CLIP_TYPES} />
+            <span className="muted">来源</span>
+            <span>{clip.source || clip.site_name}</span>
             <span className="muted">主题</span>
             <Select size="sm" aria-label="主题" value={clip.topic_id ?? ''} onValueChange={(v) => void patch({ topicId: v || null })}
               options={[{ value: '', label: '无主题' }, ...topics.map((t) => ({ value: t.id, label: t.name, translateLabel: false }))]} />
-            <span className="muted">标签</span>
-            <input key={`tags:${clip.tags.join(',')}`} aria-label="标签" placeholder="用逗号分隔" translate="no" className="rounded border border-border bg-background px-2 py-1 text-sm outline-none focus:border-ring"
-              defaultValue={clip.tags.join(', ')}
-              onBlur={(e) => { const tags = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean); if (tags.join(',') !== clip.tags.join(',')) void patch({ tags }) }} />
             {clip.summary && <><span className="muted">简介</span><p translate="no" className="m-0">{clip.summary}</p></>}
             <span className="muted">备注</span>
             <textarea key={`note:${clip.note}`} aria-label="备注" rows={2} translate="no" className="rounded border border-border bg-background px-2 py-1 text-sm outline-none focus:border-ring"
               defaultValue={clip.note} onBlur={(e) => { if (e.target.value !== clip.note) void patch({ note: e.target.value }) }} />
-            {clip.usedBy.length > 0 && (
-              <>
-                <span className="muted">用在</span>
-                <span className="flex flex-wrap gap-x-3">{clip.usedBy.map((d) => <a key={d.id} href={`#/d/${d.id}`} translate="no" className="text-link hover:underline">{d.title || '无标题'}</a>)}</span>
-              </>
-            )}
+            <span className="muted">被引用</span>
+            {clip.usedBy.length > 0
+              ? <span className="flex flex-wrap gap-x-3">{clip.usedBy.map((d) => <a key={d.id} href={`#/d/${d.id}`} translate="no" className="text-link hover:underline">{d.title || '无标题'}</a>)}</span>
+              : <span className="muted">还没有文章引用。</span>}
           </div>
           {headings.length > 1 && (
             <nav aria-label="大纲" className="mt-4 rounded-lg bg-accent/50 px-3 py-2 text-sm">

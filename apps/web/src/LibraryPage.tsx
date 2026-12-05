@@ -1,7 +1,7 @@
 import { BookMarked, Circle, CircleCheck, Link2, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, ApiError, CLIP_TYPES, clipTypeLabel, post, type Clip, type ClipCounts, type Topic } from './api'
-import { fmtDate } from './i18n'
+import { fmtDate, t } from './i18n'
 import { go } from './App'
 import { confirmAction } from './components/confirm'
 import { Button } from './components/ui/button'
@@ -242,7 +242,7 @@ function ClipCard({ clip: c, onRead, onRemove }: { clip: Clip; onRead: (read: bo
       <button className="flex flex-1 flex-col text-left" onClick={() => go({ page: 'clip', id: c.id })}>
         {c.cover && !broken
           ? <img src={c.cover} alt="" loading="lazy" referrerPolicy="no-referrer" className="aspect-[16/9] w-full border-b border-border object-cover" onError={() => setBroken(true)} />
-          : <span aria-hidden className="flex aspect-[16/9] w-full items-center justify-center border-b border-border bg-accent/60 text-2xl font-semibold text-muted-foreground" translate="no">{source.slice(0, 1).toUpperCase()}</span>}
+          : <span aria-hidden className="flex aspect-[16/9] w-full items-center justify-center border-b border-border bg-accent/60 text-2xl font-semibold text-muted-foreground" translate="no">{t(source).slice(0, 1).toUpperCase()}</span>}
         <span className="flex flex-1 flex-col gap-1 p-3">
           <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             {!c.read && <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label="未读" />}

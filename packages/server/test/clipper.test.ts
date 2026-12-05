@@ -194,8 +194,8 @@ describe('clipper server', () => {
       }),
     }, clipToken)
     expect(saved.status).toBe(200)
-    const clip = saved.body.clip as { id: string; status: string; canonical_url: string }
-    expect(clip).toMatchObject({ status: 'inbox', canonical_url: 'https://example.com/post' })
+    const clip = saved.body.clip as { id: string; read: boolean; canonical_url: string }
+    expect(clip).toMatchObject({ read: false, source: 'Example', canonical_url: 'https://example.com/post' })
     expect((await call(`/files/${asset.body.id}`, {}, clipToken)).status).toBe(200)
 
     // A clip is not a document: document routes do not see it, and the page opens read-only.

@@ -70,6 +70,10 @@ export function LibraryPage() {
   }, [view, used, type, source, q])
   useEffect(() => {
     void load()
+    // Clips arrive from the browser extension while this page may stay open.
+    const onFocus = (): void => { void load() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
   }, [load])
   // Keyword search follows typing; AI search runs on Enter.
   useEffect(() => {
@@ -252,7 +256,7 @@ function ClipCard({ clip: c, onRead, onRemove }: { clip: Clip; onRead: (read: bo
           {c.used > 0 && <span className="mt-auto flex items-center gap-1 pt-1 text-[11px] text-muted-foreground"><Link2 className="size-3" />{`被 ${c.used} 篇文章引用`}</span>}
         </span>
       </button>
-      <div className="absolute right-1.5 top-1.5 hidden gap-1 group-focus-within:flex group-hover:flex">
+      <div className="absolute right-1.5 top-1.5 hidden gap-1 group-focus-within:flex group-hover:flex [@media(hover:none)]:flex">
         <Button variant="secondary" size="icon" className="size-7" aria-label={c.read ? '标为未读' : '标为已读'} title={c.read ? '标为未读' : '标为已读'} onClick={() => onRead(!c.read)}>{c.read ? <Circle /> : <CircleCheck />}</Button>
         <Button variant="destructive" size="icon" className="size-7" aria-label={`删除 ${c.title}`} onClick={onRemove}><Trash2 /></Button>
       </div>

@@ -5,7 +5,7 @@ import * as Y from 'yjs'
 import { newAssetId } from '../assets'
 import { docPlainText } from '../collab'
 import { blocksToMarkdown, docFromBlocks, fileToBlocks, type Block } from '../content'
-import type { ClipRow, ClipStatus } from '../db'
+import type { ClipFilter, ClipRow, ClipType } from '../db'
 import { resolveModel } from '../models'
 import { sanitizeBlocks } from '../sanitize-blocks'
 import { baseType, FILE_SRC, fileName } from '../upload-types'
@@ -13,7 +13,7 @@ import type { Api, Ctx, RouteDeps } from './context'
 
 /** Owner of files uploaded for a clip that is not saved yet. Saving the clip claims them. */
 const pendingClipOwner = (userId: string): string => `clip:${userId}`
-const STATUSES: readonly ClipStatus[] = ['inbox', 'filed', 'archived']
+const TYPES: readonly ClipType[] = ['article', 'video', 'tool', 'post', 'paper', 'other']
 const NO_MODEL = '没有可用的模型，请先在设置里配置密钥'
 /** Longest stretch of Markdown sent to the model in one request when cleaning up or translating. */
 const CHUNK_CHARS = 6000
@@ -36,9 +36,55 @@ export function canonicalUrl(raw: string): string | null {
 }
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
-const cleanTags = (v: unknown): string[] | null => Array.isArray(v) && v.every((t) => typeof t === 'string')
-  ? [...new Set((v as string[]).map((t) => t.trim().replace(/^#/, '').slice(0, 40)).filter(Boolean))].slice(0, 20)
-  : null
+const isType = (v: unknown): v is ClipType => TYPES.includes(v as ClipType)
+
+/** Hosts (and their subdomains) of platforms people clip from, with the name shown for them. */
+const SOURCES: [string, string][] = [
+  ['twitter.com', '推特'], ['x.com', '推特'], ['zhihu.com', '知乎'], ['mp.weixin.qq.com', '微信公众号'], ['weibo.com', '微博'], ['weibo.cn', '微博'],
+  ['xiaohongshu.com', '小红书'], ['xhslink.com', '小红书'], ['bilibili.com', 'B 站'], ['b23.tv', 'B 站'], ['douyin.com', '抖音'],
+  ['youtube.com', 'YouTube'], ['youtu.be', 'YouTube'], ['github.com', 'GitHub'], ['juejin.cn', '掘金'], ['sspai.com', '少数派'],
+  ['douban.com', '豆瓣'], ['jianshu.com', '简书'], ['csdn.net', 'CSDN'], ['v2ex.com', 'V2EX'], ['36kr.com', '36氪'],
+  ['reddit.com', 'Reddit'], ['medium.com', 'Medium'], ['substack.com', 'Substack'], ['news.ycombinator.com', 'Hacker News'],
+  ['wikipedia.org', '维基百科'], ['arxiv.org', 'arXiv'], ['producthunt.com', 'Product Hunt'],
+]
+const TYPE_HOSTS: [ClipType, string[]][] = [
+  ['video', ['youtube.com', 'youtu.be', 'bilibili.com', 'b23.tv', 'vimeo.com', 'douyin.com', 'ixigua.com', 'v.qq.com', 'youku.com', 'tiktok.com']],
+  ['post', ['twitter.com', 'x.com', 'weibo.com', 'weibo.cn', 'threads.net', 'bsky.app', 'reddit.com', 'v2ex.com', 'xiaohongshu.com', 'xhslink.com', 'news.ycombinator.com']],
+  ['paper', ['arxiv.org', 'doi.org', 'openreview.net', 'dl.acm.org', 'ieeexplore.ieee.org', 'semanticscholar.org', 'pubmed.ncbi.nlm.nih.gov', 'sciencedirect.com']],
+  ['tool', ['github.com', 'gitlab.com', 'producthunt.com', 'chromewebstore.google.com', 'addons.mozilla.org', 'apps.apple.com', 'play.google.com', 'npmjs.com', 'pypi.org', 'huggingface.co']],
+]
+const onHost = (host: string, suffix: string): boolean => host === suffix || host.endsWith(`.${suffix}`)
+const hostOf = (url: string): string => {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, '')
+  } catch {
+    return ''
+  }
+}
+
+/** Where a page comes from: a known platform's name, else the site's own name, else its host. */
+export function sourceOf(url: string, siteName = ''): string {
+  const host = hostOf(url)
+  return SOURCES.find(([h]) => onHost(host, h))?.[1] ?? (siteName.trim() || host)
+}
+
+/** A guess at what kind of page this is, from its address and content. The user can change it. */
+export function typeOf(url: string, blocks: Block[]): ClipType {
+  const host = hostOf(url)
+  let path = ''
+  try {
+    path = new URL(url).pathname.toLowerCase()
+  } catch {}
+  if (onHost(host, 'zhihu.com') && /^\/(question|pin)\//.test(path)) return 'post'
+  if (path.endsWith('.pdf')) return 'paper'
+  for (const [type, hosts] of TYPE_HOSTS) if (hosts.some((h) => onHost(host, h))) return type
+  const text = blocks.filter((b) => b.type === 'paragraph').length
+  return blocks.some((b) => b.type === 'video') && text < 3 ? 'video' : 'article'
+}
+const coverOf = (blocks: Block[]): string => {
+  const src = blocks.find((b) => b.type === 'image')?.attrs.src
+  return typeof src === 'string' ? src : ''
+}
 
 /** Splits Markdown at blank lines into pieces of at most about `max` characters. */
 export function chunkMarkdown(md: string, max = CHUNK_CHARS): string[] {
@@ -110,15 +156,16 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
   // --- clips
   api.get('/library/clips', async (c) => {
     const userId = c.get('user').id
-    const status = c.req.query('status') ?? 'all'
-    if (status !== 'all' && !STATUSES.includes(status as ClipStatus)) return c.json({ error: '状态不正确' }, 400)
+    const query = (k: string) => c.req.query(k) || undefined
+    const yesNo = (k: string) => query(k) === undefined ? undefined : query(k) === 'yes'
+    const type = query('type')
+    if (type && !isType(type)) return c.json({ error: '类型不正确' }, 400)
     const q = (c.req.query('q') ?? '').trim()
     let ids: string[] | undefined
     // Filters apply after the search, so the search must not stop at a few matches.
     if (q) ids = [...new Set([...(await store.searchDocs(userId, q, 'clip', 1000)).map((h) => h.id), ...(await store.clipsMatchingMeta(userId, q, 1000))])]
-    const clips = await store.listClips(userId, {
-      status: status as ClipStatus | 'all', topicId: c.req.query('topic') || undefined, tag: c.req.query('tag') || undefined, ids,
-    })
+    const filter: ClipFilter = { read: yesNo('read'), used: yesNo('used'), type: type as ClipType | undefined, source: query('source'), topicId: query('topic'), ids }
+    const clips = await store.listClips(userId, filter)
     return c.json({ clips, counts: await store.clipCounts(userId) })
   })
   api.get('/library/counts', async (c) => c.json(await store.clipCounts(c.get('user').id)))
@@ -129,7 +176,7 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
   })
   /**
    * Saves a clip. A page already in the library is a 409 with the existing clip, unless `replace` names it:
-   * then the new content takes its place and the note, topic, tags and uses carry over.
+   * then the new content takes its place and the note, topic, type, read state and uses carry over.
    */
   api.post('/library/clips', async (c) => {
     const body = await c.req.json<Record<string, unknown>>().catch(() => null)
@@ -142,8 +189,6 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
     if (clean.length === 0) return c.json({ error: '没有可保存的内容' }, 400)
     const topicId = typeof body.topicId === 'string' && body.topicId ? body.topicId : null
     if (topicId && !(await store.getTopic(user.id, topicId))) return notFound(c)
-    const tags = body.tags === undefined ? [] : cleanTags(body.tags)
-    if (!tags) return c.json({ error: '标签必须是字符串数组' }, 400)
     const existing = await store.clipByUrl(user.id, canonical)
     const replace = typeof body.replace === 'string' ? body.replace : null
     if (existing && existing.id !== replace) return c.json({ error: 'duplicate', clip: existing }, 409)
@@ -154,10 +199,11 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
       url, canonicalUrl: canonical,
       siteName: str(body.siteName, 120), author: str(body.author, 120), publishedAt: str(body.publishedAt, 40),
       summary: str(body.summary, 2000), processing: str(body.processing, 40), topicId,
+      type: isType(body.type) ? body.type : typeOf(url, clean), source: sourceOf(url, str(body.siteName, 120)), cover: coverOf(clean),
     }
     let id: string
     if (existing) {
-      // Overwrite in place, so links to the clip and its note, topic, status, tags and uses all stay.
+      // Overwrite in place, so links to the clip and its note, topic, type, read state and uses all stay.
       id = existing.id
       await collab.withDoc(id, (doc) => doc.transact(() => {
         const frag = yContent(doc)
@@ -168,7 +214,6 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
     } else {
       const ydoc = docFromBlocks(clean)
       id = await store.createClip(user.id, title, Y.encodeStateAsUpdate(ydoc), docPlainText(ydoc), meta)
-      if (tags.length) await store.setClipTags(user.id, id, tags)
     }
     for (const b of clean) {
       const src = b.type === 'image' ? b.attrs.src : undefined
@@ -190,22 +235,16 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
     for (const k of ['title', 'note', 'summary'] as const) {
       if (body[k] !== undefined && typeof body[k] !== 'string') return c.json({ error: `${k} 必须是字符串` }, 400)
     }
-    if (body.status !== undefined && !STATUSES.includes(body.status as ClipStatus)) return c.json({ error: '状态不正确' }, 400)
+    if (body.read !== undefined && typeof body.read !== 'boolean') return c.json({ error: 'read 必须是布尔值' }, 400)
+    if (body.type !== undefined && !isType(body.type)) return c.json({ error: '类型不正确' }, 400)
     if (body.topicId !== undefined && body.topicId !== null && typeof body.topicId !== 'string') return c.json({ error: '主题 ID 必须是字符串或 null' }, 400)
     if (typeof body.topicId === 'string' && !(await store.getTopic(c.get('user').id, body.topicId))) return notFound(c)
-    const tags = body.tags === undefined ? undefined : cleanTags(body.tags)
-    if (tags === null) return c.json({ error: '标签必须是字符串数组' }, 400)
-    const topicId = body.topicId as string | null | undefined
-    // Choosing a topic files an inbox clip; clearing it sends a filed clip back to the inbox.
-    let status = body.status as ClipStatus | undefined
-    if (status === undefined && topicId !== undefined) status = topicId ? (clip.status === 'inbox' ? 'filed' : undefined) : (clip.status === 'filed' ? 'inbox' : undefined)
     await store.updateClip(clip.id, {
       title: body.title === undefined ? undefined : str(body.title, 200) || clip.url,
       note: body.note === undefined ? undefined : str(body.note, 5000),
       summary: body.summary === undefined ? undefined : str(body.summary, 2000),
-      status, topicId,
+      read: body.read as boolean | undefined, type: body.type as ClipType | undefined, topicId: body.topicId as string | null | undefined,
     })
-    if (tags) await store.setClipTags(c.get('user').id, clip.id, tags)
     return c.json(await store.getClip(c.get('user').id, clip.id))
   })
   api.delete('/library/clips/:id', async (c) => {
@@ -215,8 +254,8 @@ export function registerResourceRoutes(api: Api, { store, collab, docFor, folder
     return c.json({ ok: true })
   })
 
-  // --- topics and tags
-  api.get('/library/topics', async (c) => c.json({ topics: await store.listTopics(c.get('user').id), tags: await store.listTags(c.get('user').id) }))
+  // --- topics and sources
+  api.get('/library/topics', async (c) => c.json({ topics: await store.listTopics(c.get('user').id), sources: await store.listSources(c.get('user').id) }))
   api.post('/library/topics', async (c) => {
     const body = (await c.req.json<{ name?: unknown } | null>().catch(() => null)) ?? {}
     if (body.name !== undefined && typeof body.name !== 'string') return c.json({ error: '主题名称必须是字符串' }, 400)

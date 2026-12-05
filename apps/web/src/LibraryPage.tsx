@@ -1,6 +1,6 @@
-import { Archive, BookMarked, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
+import { BookMarked, Circle, CircleCheck, Link2, Pencil, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, ApiError, post, type Clip, type ClipCounts, type ClipStatus, type Topic } from './api'
+import { api, ApiError, CLIP_TYPES, clipTypeLabel, post, type Clip, type ClipCounts, type Topic } from './api'
 import { fmtDate } from './i18n'
 import { go } from './App'
 import { confirmAction } from './components/confirm'
@@ -10,7 +10,9 @@ import { isImeComposing } from './lib/keyboard'
 import { cn } from './lib/utils'
 import { SidebarToggle, useWorkspace } from './Shell'
 
-type Filter = ClipStatus | 'all'
+/** The sidebar view: everything, unread clips or one topic. */
+type View = { kind: 'all' } | { kind: 'unread' } | { kind: 'topic'; id: string }
+type Source = { name: string; n: number }
 type AskResult = { answer: string; clips: (Clip & { n: number; cited: boolean })[] }
 
 /** Turns "[1]" citations in an AI answer into links to the cited clips. */
@@ -22,19 +24,20 @@ function withCitations(answer: string, clips: AskResult['clips']): ReactNode[] {
   })
 }
 
-/** 资料库: clipped pages, sorted by inbox, topics and tags. */
+/** 资料库: clipped pages as cards, filtered by reading, citation, type, source and topic. */
 export function LibraryPage() {
   const { notify, reloadLibrary } = useWorkspace()
-  const [filter, setFilter] = useState<Filter>('inbox')
-  const [topic, setTopic] = useState('')
-  const [tag, setTag] = useState('')
+  const [view, setView] = useState<View>({ kind: 'all' })
+  const [used, setUsed] = useState('')
+  const [type, setType] = useState('')
+  const [source, setSource] = useState('')
   const [query, setQuery] = useState('')
   const [q, setQ] = useState('')
   const [aiMode, setAiMode] = useState(false)
   const [clips, setClips] = useState<Clip[] | null>(null)
-  const [counts, setCounts] = useState<ClipCounts>({ inbox: 0, filed: 0, archived: 0 })
+  const [counts, setCounts] = useState<ClipCounts>({ total: 0, unread: 0 })
   const [topics, setTopics] = useState<Topic[]>([])
-  const [tags, setTags] = useState<{ name: string; n: number }[]>([])
+  const [sources, setSources] = useState<Source[]>([])
   const [renaming, setRenaming] = useState<string | null>(null)
   const [ask, setAsk] = useState<AskResult | null>(null)
   const [asking, setAsking] = useState(false)
@@ -43,25 +46,28 @@ export function LibraryPage() {
 
   const load = useCallback(async (): Promise<void> => {
     const my = ++seq.current
-    const params = new URLSearchParams({ status: topic || tag ? 'all' : filter })
-    if (topic) params.set('topic', topic)
-    if (tag) params.set('tag', tag)
+    const params = new URLSearchParams()
+    if (view.kind === 'unread') params.set('read', 'no')
+    if (view.kind === 'topic') params.set('topic', view.id)
+    if (used) params.set('used', used)
+    if (type) params.set('type', type)
+    if (source) params.set('source', source)
     if (q) params.set('q', q)
     try {
       const [list, meta] = await Promise.all([
         api<{ clips: Clip[]; counts: ClipCounts }>(`/library/clips?${params}`),
-        api<{ topics: Topic[]; tags: { name: string; n: number }[] }>('/library/topics'),
+        api<{ topics: Topic[]; sources: Source[] }>('/library/topics'),
       ])
       if (my !== seq.current) return
       setClips(list.clips)
       setCounts(list.counts)
       setTopics(meta.topics)
-      setTags(meta.tags)
+      setSources(meta.sources)
       setError('')
     } catch (e) {
       if (my === seq.current) setError(e instanceof Error ? e.message : '加载失败')
     }
-  }, [filter, topic, tag, q])
+  }, [view, used, type, source, q])
   useEffect(() => {
     void load()
   }, [load])
@@ -117,19 +123,18 @@ export function LibraryPage() {
     await load()
   }
   const removeTopic = async (t: Topic): Promise<void> => {
-    if (!(await confirmAction({ title: `删除主题"${t.name}"？`, body: '主题里的资料不会删除，会回到待整理。', confirmLabel: '删除主题', danger: true }))) return
+    if (!(await confirmAction({ title: `删除主题"${t.name}"？`, body: '主题里的资料不会删除，只是不再属于这个主题。', confirmLabel: '删除主题', danger: true }))) return
     await api(`/library/topics/${t.id}`, { method: 'DELETE' }).catch(() => notify('删除主题失败', { error: true }))
-    if (topic === t.id) setTopic('')
+    if (view.kind === 'topic' && view.id === t.id) setView({ kind: 'all' })
     await load()
     void reloadLibrary()
   }
 
-  const tabs: { id: Filter; label: string; n?: number }[] = [
-    { id: 'inbox', label: '待整理', n: counts.inbox },
-    { id: 'all', label: '全部', n: counts.inbox + counts.filed },
-    { id: 'archived', label: '已归档', n: counts.archived },
+  const tabs: { kind: 'all' | 'unread'; label: string; n: number }[] = [
+    { kind: 'all', label: '全部', n: counts.total },
+    { kind: 'unread', label: '未读', n: counts.unread },
   ]
-  const pick = (f: Filter): void => { setFilter(f); setTopic(''); setTag('') }
+  const filtered = Boolean(q || used || type || source || view.kind !== 'all')
   const navBtn = (active: boolean) => cn('flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px]', active ? 'bg-accent font-medium' : 'hover:bg-accent/70')
 
   return (
@@ -141,7 +146,7 @@ export function LibraryPage() {
           {aiMode ? <Sparkles className="size-3.5 shrink-0 text-muted-foreground" /> : <Search className="size-3.5 shrink-0 text-muted-foreground" />}
           <input
             aria-label={aiMode ? 'AI 搜索资料' : '搜索资料'}
-            placeholder={aiMode ? '用一句话提问，按回车让 AI 从资料里找答案…' : '搜索标题、正文、简介、备注和标签…'}
+            placeholder={aiMode ? '用一句话提问，按回车让 AI 从资料里找答案…' : '搜索标题、正文、简介、备注和来源…'}
             className="min-w-0 flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -154,7 +159,7 @@ export function LibraryPage() {
       <div className="flex min-h-0 flex-1">
         <nav aria-label="资料分类" className="w-36 shrink-0 overflow-auto border-r border-border px-2 py-3 md:w-52">
           {tabs.map((t) => (
-            <button key={t.id} className={navBtn(!topic && !tag && filter === t.id)} onClick={() => pick(t.id)}>
+            <button key={t.kind} className={navBtn(view.kind === t.kind)} onClick={() => setView({ kind: t.kind })}>
               <span className="flex-1">{t.label}</span><span className="text-xs text-muted-foreground">{t.n}</span>
             </button>
           ))}
@@ -169,27 +174,16 @@ export function LibraryPage() {
               onKeyDown={(e) => { if (e.key === 'Enter' && !isImeComposing(e.nativeEvent)) e.currentTarget.blur(); if (e.key === 'Escape') setRenaming(null) }} />
           ) : (
             <div key={t.id} className="group flex items-center">
-              <button className={navBtn(topic === t.id)} onClick={() => { setTopic(t.id); setTag('') }}>
+              <button className={navBtn(view.kind === 'topic' && view.id === t.id)} onClick={() => setView({ kind: 'topic', id: t.id })}>
                 <span translate="no" className="min-w-0 flex-1 truncate">{t.name}</span><span className="text-xs text-muted-foreground">{t.n}</span>
               </button>
               <button aria-label={`重命名 ${t.name}`} className="hidden rounded p-1 text-muted-foreground hover:text-foreground group-hover:block" onClick={() => setRenaming(t.id)}><Pencil className="size-3" /></button>
               <button aria-label={`删除主题 ${t.name}`} className="hidden rounded p-1 text-muted-foreground hover:text-destructive group-hover:block" onClick={() => void removeTopic(t)}><Trash2 className="size-3" /></button>
             </div>
           ))}
-          {tags.length > 0 && (
-            <>
-              <div className="mt-4 px-2 pb-1 text-xs font-medium text-muted-foreground">标签</div>
-              <div className="flex flex-wrap gap-1 px-2">
-                {tags.map((t) => (
-                  <button key={t.name} translate="no" className={cn('rounded-full border border-border px-2 py-0.5 text-xs', tag === t.name ? 'bg-primary text-primary-foreground' : 'hover:bg-accent')}
-                    onClick={() => { setTag(tag === t.name ? '' : t.name); setTopic('') }}>#{t.name}</button>
-                ))}
-              </div>
-            </>
-          )}
         </nav>
         <div className="min-h-0 flex-1 overflow-auto">
-          <div className="mx-auto w-full max-w-3xl px-4 py-4">
+          <div className="mx-auto w-full max-w-6xl px-4 py-4">
             {aiMode && (asking || ask) && (
               <section aria-label="AI 回答" className="mb-4 rounded-lg border border-border bg-accent/40 p-4 text-sm">
                 {asking && <p className="muted">AI 正在查找资料…</p>}
@@ -207,34 +201,25 @@ export function LibraryPage() {
                 )}
               </section>
             )}
+            <div role="group" aria-label="筛选资料" className="mb-3 flex flex-wrap gap-2">
+              <div className="w-32"><Select size="sm" aria-label="引用状态" value={used} onValueChange={setUsed}
+                options={[{ value: '', label: '引用状态' }, { value: 'yes', label: '已引用' }, { value: 'no', label: '未引用' }]} /></div>
+              <div className="w-32"><Select size="sm" aria-label="类型" value={type} onValueChange={setType}
+                options={[{ value: '', label: '全部类型' }, ...CLIP_TYPES]} /></div>
+              <div className="w-40"><Select size="sm" aria-label="来源" value={source} onValueChange={setSource}
+                options={[{ value: '', label: '全部来源' }, ...sources.map((s) => ({ value: s.name, label: s.name }))]} /></div>
+            </div>
             {error && <p className="error mb-3 text-sm">{error}</p>}
             {clips === null && !error && <p className="muted text-sm">加载中…</p>}
             {clips?.length === 0 && (
               <p className="muted py-12 text-center text-sm">
-                {q ? '没有找到相关资料。' : filter === 'inbox' && !topic && !tag ? '待整理是空的。用浏览器插件剪藏的网页会先放在这里。' : '这里还没有资料。'}
+                {q ? '没有找到相关资料。' : view.kind === 'unread' && !filtered ? '未读的资料都看完了。' : filtered ? '这里还没有资料。' : '用浏览器插件剪藏网页后，资料会出现在这里。'}
               </p>
             )}
             {clips && clips.length > 0 && (
-              <ul className="m-0 list-none divide-y divide-border rounded-lg border border-border p-0">
+              <ul aria-label="资料" className="m-0 grid list-none gap-3 p-0 [grid-template-columns:repeat(auto-fill,minmax(14rem,1fr))]">
                 {clips.map((c) => (
-                  <li key={c.id} className="group flex items-start gap-3 px-3 py-2.5">
-                    <button className="min-w-0 flex-1 text-left" onClick={() => go({ page: 'clip', id: c.id })}>
-                      <span translate="no" className="block truncate text-sm font-medium">{c.title}</span>
-                      <span className="muted block truncate text-xs">
-                        <span translate="no">{c.site_name || new URL(c.url).hostname}</span> · {fmtDate(c.created_at)}
-                        {c.tags.map((t) => <span key={t} translate="no"> #{t}</span>)}
-                      </span>
-                      {c.summary && <span translate="no" className="muted mt-0.5 line-clamp-2 block text-xs">{c.summary}</span>}
-                    </button>
-                    <div className="w-32 shrink-0">
-                      <Select size="sm" aria-label={`${c.title} 的主题`} value={c.topic_id ?? ''} onValueChange={(v) => void patch(c, { topicId: v || null })}
-                        options={[{ value: '', label: '无主题' }, ...topics.map((t) => ({ value: t.id, label: t.name, translateLabel: false }))]} />
-                    </div>
-                    {c.status !== 'archived'
-                      ? <Button variant="ghost" size="icon" className="size-7" aria-label={`归档 ${c.title}`} onClick={() => void patch(c, { status: 'archived' })}><Archive /></Button>
-                      : <Button variant="ghost" size="sm" onClick={() => void patch(c, { status: c.topic_id ? 'filed' : 'inbox' })}>取消归档</Button>}
-                    <Button variant="destructive" size="icon" className="size-7" aria-label={`删除 ${c.title}`} onClick={() => void remove(c)}><Trash2 /></Button>
-                  </li>
+                  <ClipCard key={c.id} clip={c} onRead={(read) => void patch(c, { read })} onRemove={() => void remove(c)} />
                 ))}
               </ul>
             )}
@@ -242,5 +227,35 @@ export function LibraryPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+function ClipCard({ clip: c, onRead, onRemove }: { clip: Clip; onRead: (read: boolean) => void; onRemove: () => void }) {
+  const [broken, setBroken] = useState(false)
+  const source = c.source || c.site_name || new URL(c.url).hostname
+  return (
+    <li className="group relative flex flex-col overflow-hidden rounded-lg border border-border bg-background transition-shadow hover:shadow-md">
+      <button className="flex flex-1 flex-col text-left" onClick={() => go({ page: 'clip', id: c.id })}>
+        {c.cover && !broken
+          ? <img src={c.cover} alt="" loading="lazy" referrerPolicy="no-referrer" className="aspect-[16/9] w-full border-b border-border object-cover" onError={() => setBroken(true)} />
+          : <span aria-hidden className="flex aspect-[16/9] w-full items-center justify-center border-b border-border bg-accent/60 text-2xl font-semibold text-muted-foreground" translate="no">{source.slice(0, 1).toUpperCase()}</span>}
+        <span className="flex flex-1 flex-col gap-1 p-3">
+          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            {!c.read && <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label="未读" />}
+            <span className="truncate">{source}</span>
+            <span>·</span>
+            <span className="shrink-0">{clipTypeLabel(c.type)}</span>
+            <span className="ml-auto shrink-0">{fmtDate(c.created_at)}</span>
+          </span>
+          <span translate="no" className={cn('line-clamp-2 text-sm', c.read ? 'font-normal' : 'font-semibold')}>{c.title}</span>
+          {c.summary && <span translate="no" className="muted line-clamp-3 text-xs">{c.summary}</span>}
+          {c.used > 0 && <span className="mt-auto flex items-center gap-1 pt-1 text-[11px] text-muted-foreground"><Link2 className="size-3" />{`被 ${c.used} 篇文章引用`}</span>}
+        </span>
+      </button>
+      <div className="absolute right-1.5 top-1.5 hidden gap-1 group-focus-within:flex group-hover:flex">
+        <Button variant="secondary" size="icon" className="size-7" aria-label={c.read ? '标为未读' : '标为已读'} title={c.read ? '标为未读' : '标为已读'} onClick={() => onRead(!c.read)}>{c.read ? <Circle /> : <CircleCheck />}</Button>
+        <Button variant="destructive" size="icon" className="size-7" aria-label={`删除 ${c.title}`} onClick={onRemove}><Trash2 /></Button>
+      </div>
+    </li>
   )
 }

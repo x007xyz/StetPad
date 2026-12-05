@@ -29,8 +29,8 @@ interface Ctx {
   createDoc: (event?: MouseEvent<HTMLButtonElement>) => Promise<void>
   removeDoc: (d: DocMeta) => Promise<void>
   notify: (text: string, options?: { error?: boolean }) => void
-  /** Clips waiting in the library inbox. */
-  inboxCount: number
+  /** Library clips not opened yet. */
+  unreadCount: number
   reloadLibrary: () => Promise<void>
   /** Bumped whenever the shell moves a document to the trash. */
   trashVersion: number
@@ -81,7 +81,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, libraryA
   const [searchOpen, setSearchOpen] = useState(false)
   const [toast, setToast] = useState<{ text: string; nonce: number; error?: boolean; trash?: boolean } | null>(null)
   const [trashVersion, setTrashVersion] = useState(0)
-  const [inboxCount, setInboxCount] = useState(0)
+  const [unreadCount, setUnreadCount] = useState(0)
   const reloadVersion = useRef(0)
   const creatingDoc = useRef(false)
   const notify = useCallback((text: string, options?: { error?: boolean }): void => {
@@ -96,14 +96,14 @@ export function Shell({ session, activeId, activeFolderId, trashActive, libraryA
     setFolders(f)
   }, [])
   const reloadLibrary = useCallback(async (): Promise<void> => {
-    setInboxCount((await api<ClipCounts>('/library/counts').catch(() => null))?.inbox ?? 0)
+    setUnreadCount((await api<ClipCounts>('/library/counts').catch(() => null))?.unread ?? 0)
   }, [])
   useEffect(() => {
     void reload()
     void reloadLibrary()
   }, [reload, reloadLibrary, activeId])
   useEffect(() => {
-    // Clips arrive from the browser extension, so refresh the inbox count when the window regains focus.
+    // Clips arrive from the browser extension, so refresh the unread count when the window regains focus.
     const onFocus = (): void => { void reloadLibrary() }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
@@ -210,8 +210,8 @@ export function Shell({ session, activeId, activeFolderId, trashActive, libraryA
   }, [isMobile])
 
   const ctx: Ctx = useMemo(() => ({
-    session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, inboxCount, reloadLibrary, trashVersion, openSearch, sidebarOpen, toggleSidebar, openSettings: () => setSettings(true), isMobile,
-  }), [session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, inboxCount, reloadLibrary, trashVersion, openSearch, sidebarOpen, toggleSidebar, isMobile])
+    session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, unreadCount, reloadLibrary, trashVersion, openSearch, sidebarOpen, toggleSidebar, openSettings: () => setSettings(true), isMobile,
+  }), [session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, unreadCount, reloadLibrary, trashVersion, openSearch, sidebarOpen, toggleSidebar, isMobile])
 
   const sidebar = (
     <SidebarBody
@@ -342,7 +342,7 @@ function SidebarBody({ ctx, activeId, activeFolderId, trashActive, libraryActive
         <button className={cn('mt-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-accent', libraryActive && 'bg-accent')} aria-current={libraryActive ? 'page' : undefined} onClick={() => { go({ page: 'library' }); onNavigate() }}>
           <BookMarked className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">资料库</span>
-          {ctx.inboxCount > 0 && <span className="shrink-0 rounded-full bg-accent px-1.5 text-[11px] text-muted-foreground" aria-label={`待整理 ${ctx.inboxCount}`}>{ctx.inboxCount}</span>}
+          {ctx.unreadCount > 0 && <span className="shrink-0 rounded-full bg-accent px-1.5 text-[11px] text-muted-foreground" aria-label={`未读 ${ctx.unreadCount}`}>{ctx.unreadCount}</span>}
         </button>
       </div>
 

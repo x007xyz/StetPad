@@ -6,6 +6,29 @@ export interface User { id: string; email: string }
 export interface ClipperTokenRow { id: string; user_id: string; name: string; created_at: number; last_used_at: number }
 /** `space_id` is a legacy column from the team-space era: it is always null for new rows and is no longer used for scoping. */
 export interface DocRow { id: string; user_id: string; space_id: string | null; folder_id: string | null; title: string; created_at: number; updated_at: number }
+/** A clipped web page in the resource library. Its body is a read-only document of kind 'clip'. */
+export interface ClipRow {
+  id: string; title: string; created_at: number; updated_at: number
+  url: string; canonical_url: string; site_name: string; author: string; published_at: string
+  summary: string; note: string; processing: string; topic_id: string | null
+  /** Opened in the reader. */
+  read: boolean
+  type: ClipType
+  /** The platform or site it came from, such as 知乎 or a site name. */
+  source: string
+  /** First picture of the page, for its card. */
+  cover: string
+  /** How many live documents took content from it. */
+  used: number
+}
+export type ClipType = 'article' | 'video' | 'tool' | 'post' | 'paper' | 'other'
+export interface ClipMeta {
+  url: string; canonicalUrl: string; siteName?: string; author?: string; publishedAt?: string
+  summary?: string; processing?: string; topicId?: string | null; type?: ClipType; source?: string; cover?: string
+}
+export interface ClipFilter { read?: boolean; used?: boolean; type?: ClipType; source?: string; topicId?: string; ids?: string[] }
+/** A one-level subject of the resource library, separate from document folders. */
+export interface TopicRow { id: string; name: string; created_at: number; n: number }
 /** A single-level group of documents, owned by its creator. */
 export interface FolderRow { id: string; user_id: string; space_id: string | null; name: string; created_at: number }
 export interface VersionRow {
@@ -179,7 +202,12 @@ export class Store {
       create table if not exists usage_ledger(user_id text not null, day text not null, model text not null, input_tokens ${int} not null, output_tokens ${int} not null, runs ${int} not null, primary key(user_id, day, model));
       create table if not exists settings(user_id text not null, key text not null, value text not null, primary key(user_id, key));
       create table if not exists folders(id text primary key, user_id text not null, space_id text, name text not null, created_at ${int} not null);
-      create table if not exists clipper_tokens(id text primary key, user_id text not null, name text not null, token_hash text unique not null, created_at ${int} not null, last_used_at ${int} not null)
+      create table if not exists clipper_tokens(id text primary key, user_id text not null, name text not null, token_hash text unique not null, created_at ${int} not null, last_used_at ${int} not null);
+      create table if not exists clip_meta(doc_id text primary key, user_id text not null, url text not null, canonical_url text not null, site_name text not null default '', author text not null default '', published_at text not null default '', summary text not null default '', note text not null default '', processing text not null default '', read_at ${int}, type text not null default 'article', source text not null default '', cover text not null default '', topic_id text, clipped_at ${int} not null);
+      create unique index if not exists clip_meta_url on clip_meta(user_id, canonical_url);
+      create table if not exists topics(id text primary key, user_id text not null, name text not null, created_at ${int} not null);
+      create table if not exists clip_uses(doc_id text not null, clip_id text not null, created_at ${int} not null, primary key(doc_id, clip_id));
+      create index if not exists clip_uses_clip on clip_uses(clip_id);
     `)
     // Columns added after the first release. Each statement fails harmlessly when the column exists.
     for (const stmt of [
@@ -196,6 +224,8 @@ export class Store {
       `alter table documents add column deleted_at ${int}`,
       'alter table documents add column text_content text',
       `alter table documents add column search_text_version ${int} not null default 0`,
+      // 'doc': a document the user writes. 'clip': a read-only page in the resource library.
+      "alter table documents add column kind text not null default 'doc'",
     ]) {
       await this.sql.exec(stmt).catch(() => {})
     }
@@ -268,11 +298,15 @@ export class Store {
   private static DOC = 'id, user_id, space_id, folder_id, title, created_at, updated_at'
   /** The user's documents that are not in the trash. */
   listDocs(userId: string): Promise<DocRow[]> {
-    return this.sql.all<DocRow>(`select ${Store.DOC} from documents where user_id = ? and deleted_at is null order by updated_at desc`, [userId])
+    return this.sql.all<DocRow>(`select ${Store.DOC} from documents where user_id = ? and kind = 'doc' and deleted_at is null order by updated_at desc`, [userId])
   }
-  /** A live (not trashed) document. */
+  /** A live (not trashed) document. Library clips are not documents here. */
   getDoc(id: string): Promise<DocRow | null> {
-    return this.one<DocRow>(`select ${Store.DOC} from documents where id = ? and deleted_at is null`, [id])
+    return this.one<DocRow>(`select ${Store.DOC} from documents where id = ? and kind = 'doc' and deleted_at is null`, [id])
+  }
+  /** What a live row is, for code that serves both documents and clips (collaboration). */
+  async liveKind(id: string): Promise<{ user_id: string; kind: 'doc' | 'clip' } | null> {
+    return this.one('select user_id, kind from documents where id = ? and deleted_at is null', [id])
   }
   /** A document whether or not it is in the trash. For restore, purge and the collector. */
   getDocAny(id: string): Promise<(DocRow & { deleted_at: number | null }) | null> {
@@ -289,7 +323,7 @@ export class Store {
   }
   /** The user's trash: their deleted documents, newest deletion first. */
   listTrash(userId: string): Promise<TrashedDocRow[]> {
-    return this.sql.all<TrashedDocRow>(`select ${Store.DOC}, deleted_at from documents where user_id = ? and deleted_at is not null order by deleted_at desc`, [userId])
+    return this.sql.all<TrashedDocRow>(`select ${Store.DOC}, deleted_at from documents where user_id = ? and kind = 'doc' and deleted_at is not null order by deleted_at desc`, [userId])
   }
   /** Ids of documents trashed before `cutoff` (ms): the auto-purge candidates. */
   async trashedBefore(cutoff: number): Promise<string[]> {
@@ -335,7 +369,7 @@ export class Store {
    * Live documents the user can read whose title or text contains `q` (case-insensitive substring).
    * Title matches first, then most recently updated. At most 30.
    */
-  async searchDocs(userId: string, q: string): Promise<SearchHit[]> {
+  async searchDocs(userId: string, q: string, kind: 'doc' | 'clip' = 'doc', limit = 30): Promise<SearchHit[]> {
     const query = foldSearchText(q)
     if (!query) return []
     type Row = DocRow & { text_content: string | null; title_match: number }
@@ -344,18 +378,18 @@ export class Store {
       `select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
       from documents where id in (
         select m.doc_id from doc_fts1 f join doc_fts1_ids m on m.rid = f.rowid where doc_fts1 match ?
-      ) and deleted_at is null and ${Store.SCOPE}
+      ) and deleted_at is null and kind = ? and ${Store.SCOPE}
       -- The index can match characters it does not tell apart (U+FFFD..U+FFFF), so hits are checked against the text.
       and (instr(search_fold(title), ?) > 0 or instr(search_fold(text_content), ?) > 0)
-      order by title_match desc, updated_at desc limit 30`,
-      [query, `"${query.replaceAll('"', '""')}"`, userId, query, query],
+      order by title_match desc, updated_at desc limit ${Math.max(1, Math.floor(limit))}`,
+      [query, `"${query.replaceAll('"', '""')}"`, kind, userId, query, query],
     ) : await this.sql.all<Row>(
       `select * from (
         select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
-        from documents where deleted_at is null and ${Store.SCOPE}
+        from documents where deleted_at is null and kind = ? and ${Store.SCOPE}
       ) where title_match or instr(search_fold(text_content), ?) > 0
-      order by title_match desc, updated_at desc limit 30`,
-      [query, userId, query],
+      order by title_match desc, updated_at desc limit ${Math.max(1, Math.floor(limit))}`,
+      [query, kind, userId, query],
     )
     return rows.map((row) => ({
       id: row.id, title: row.title, space_id: row.space_id, folder_id: row.folder_id, updated_at: row.updated_at,
@@ -384,7 +418,142 @@ export class Store {
     await this.sql.run('delete from ai_events where run_id in (select id from ai_runs where document_id = ?)', [id])
     for (const t of ['ai_runs', 'ai_chats', 'versions', 'doc_updates']) await this.sql.run(`delete from ${t} where document_id = ?`, [id])
     await this.sql.run('delete from documents where id = ?', [id])
+    for (const [t, col] of [['clip_meta', 'doc_id'], ['clip_uses', 'doc_id'], ['clip_uses', 'clip_id']]) {
+      await this.sql.run(`delete from ${t} where ${col} = ?`, [id])
+    }
     return assetIds
+  }
+
+  // --- resource library
+  private static CLIP_USED = "(select count(*) from clip_uses u join documents ud on ud.id = u.doc_id where u.clip_id = d.id and ud.kind = 'doc' and ud.deleted_at is null)"
+  private static CLIP = `d.id, d.title, d.created_at, d.updated_at, m.url, m.canonical_url, m.site_name, m.author, m.published_at,
+    m.summary, m.note, m.processing, m.read_at, m.type, m.source, m.cover, m.topic_id, ${Store.CLIP_USED} as used`
+  private static clipRow(r: Omit<ClipRow, 'read'> & { read_at: number | null }): ClipRow {
+    const { read_at, ...rest } = r
+    return { ...rest, read: read_at != null, used: Number(r.used) }
+  }
+  /** Stores a clip: a document of kind 'clip' (`state`, `text` for search) and its metadata. */
+  async createClip(userId: string, title: string, state: Bytes, text: string, meta: ClipMeta): Promise<string> {
+    const id = randomUUID()
+    const now = this.now()
+    const steps: [string, unknown[]][] = [
+      ["insert into documents(id, user_id, title, state, created_at, updated_at, kind, text_content, search_text_version) values (?, ?, ?, ?, ?, ?, 'clip', ?, ?)",
+        [id, userId, title, state, now, now, text, SEARCH_TEXT_VERSION]],
+      [`insert into clip_meta(doc_id, user_id, url, canonical_url, site_name, author, published_at, summary, processing, type, source, cover, topic_id, clipped_at)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, userId, meta.url, meta.canonicalUrl, meta.siteName ?? '', meta.author ?? '', meta.publishedAt ?? '', meta.summary ?? '',
+          meta.processing ?? '', meta.type ?? 'article', meta.source ?? '', meta.cover ?? '', meta.topicId ?? null, now]],
+    ]
+    if (this.sql.batch) await this.sql.batch(steps)
+    else for (const [q, p] of steps) await this.sql.run(q, p)
+    return id
+  }
+  /** A re-clip of the same page: new title and page details. Note, topic, type and read state stay. */
+  async replaceClipPage(id: string, title: string, meta: ClipMeta): Promise<void> {
+    const now = this.now()
+    await this.sql.run('update documents set title = ?, updated_at = ? where id = ?', [title, now, id])
+    await this.sql.run('update clip_meta set url = ?, site_name = ?, author = ?, published_at = ?, summary = ?, processing = ?, source = ?, cover = ?, clipped_at = ? where doc_id = ?',
+      [meta.url, meta.siteName ?? '', meta.author ?? '', meta.publishedAt ?? '', meta.summary ?? '', meta.processing ?? '', meta.source ?? '', meta.cover ?? '', now, id])
+  }
+  async getClip(userId: string, id: string): Promise<ClipRow | null> {
+    const r = await this.one<Omit<ClipRow, 'read'> & { read_at: number | null }>(
+      `select ${Store.CLIP} from documents d join clip_meta m on m.doc_id = d.id where d.id = ? and d.user_id = ? and d.deleted_at is null`, [id, userId])
+    return r && Store.clipRow(r)
+  }
+  async clipByUrl(userId: string, canonicalUrl: string): Promise<ClipRow | null> {
+    const r = await this.one<{ doc_id: string }>('select doc_id from clip_meta where user_id = ? and canonical_url = ?', [userId, canonicalUrl])
+    return r && this.getClip(userId, r.doc_id)
+  }
+  /** Clips, newest first. `ids` limits the list (search results) and keeps their order. */
+  async listClips(userId: string, f: ClipFilter = {}): Promise<ClipRow[]> {
+    const where = ['d.user_id = ?', 'd.deleted_at is null']
+    const params: unknown[] = [userId]
+    if (f.read !== undefined) where.push(f.read ? 'm.read_at is not null' : 'm.read_at is null')
+    if (f.used !== undefined) where.push(`${Store.CLIP_USED} ${f.used ? '>' : '='} 0`)
+    if (f.type) { where.push('m.type = ?'); params.push(f.type) }
+    if (f.source) { where.push('m.source = ?'); params.push(f.source) }
+    if (f.topicId) { where.push('m.topic_id = ?'); params.push(f.topicId) }
+    if (f.ids) {
+      if (f.ids.length === 0) return []
+      where.push(`d.id in (${f.ids.map(() => '?').join(', ')})`)
+      params.push(...f.ids)
+    }
+    const rows = (await this.sql.all<Omit<ClipRow, 'read'> & { read_at: number | null }>(
+      `select ${Store.CLIP} from documents d join clip_meta m on m.doc_id = d.id where ${where.join(' and ')} order by m.clipped_at desc`, params)).map(Store.clipRow)
+    if (!f.ids) return rows
+    const at = new Map(f.ids.map((id, i) => [id, i]))
+    return rows.sort((a, b) => at.get(a.id)! - at.get(b.id)!)
+  }
+  /** Clips whose summary, note or source contain `q` (case-insensitive). Titles and bodies go through searchDocs. */
+  async clipsMatchingMeta(userId: string, q: string, limit = 30): Promise<string[]> {
+    const query = foldSearchText(q)
+    if (!query) return []
+    return (await this.sql.all<{ doc_id: string }>(
+      `select m.doc_id from clip_meta m join documents d on d.id = m.doc_id where m.user_id = ? and d.deleted_at is null and (
+        instr(search_fold(m.summary), ?) > 0 or instr(search_fold(m.note), ?) > 0
+        or instr(search_fold(m.source), ?) > 0)
+      order by m.clipped_at desc limit ?`, [userId, query, query, query, Math.max(1, Math.floor(limit))])).map((r) => r.doc_id)
+  }
+  async clipCounts(userId: string): Promise<{ total: number; unread: number }> {
+    const r = await this.one<{ total: number; unread: number | null }>(
+      'select count(*) as total, sum(case when m.read_at is null then 1 else 0 end) as unread from clip_meta m join documents d on d.id = m.doc_id where m.user_id = ? and d.deleted_at is null', [userId])
+    return { total: Number(r?.total ?? 0), unread: Number(r?.unread ?? 0) }
+  }
+  /** Updates the metadata of a clip. Its body never changes. */
+  async updateClip(id: string, patch: { title?: string; read?: boolean; type?: ClipType; topicId?: string | null; note?: string; summary?: string }): Promise<void> {
+    if (patch.title !== undefined) await this.sql.run('update documents set title = ?, updated_at = ? where id = ?', [patch.title, this.now(), id])
+    const cols: [string, unknown][] = []
+    if (patch.read !== undefined) cols.push(['read_at', patch.read ? this.now() : null])
+    if (patch.type !== undefined) cols.push(['type', patch.type])
+    if (patch.topicId !== undefined) cols.push(['topic_id', patch.topicId])
+    if (patch.note !== undefined) cols.push(['note', patch.note])
+    if (patch.summary !== undefined) cols.push(['summary', patch.summary])
+    if (cols.length) await this.sql.run(`update clip_meta set ${cols.map(([c]) => `${c} = ?`).join(', ')} where doc_id = ?`, [...cols.map(([, v]) => v), id])
+  }
+  /** Sources in the library with how many clips each has, most first. */
+  async listSources(userId: string): Promise<{ name: string; n: number }[]> {
+    return (await this.sql.all<{ name: string; n: number }>(
+      `select m.source as name, count(*) as n from clip_meta m join documents d on d.id = m.doc_id
+       where m.user_id = ? and d.deleted_at is null and m.source <> '' group by m.source order by n desc, m.source`, [userId])).map((r) => ({ name: r.name, n: Number(r.n) }))
+  }
+  listTopics(userId: string): Promise<TopicRow[]> {
+    return this.sql.all(
+      `select t.id, t.name, t.created_at, (select count(*) from clip_meta m join documents d on d.id = m.doc_id where m.topic_id = t.id and d.deleted_at is null) as n
+       from topics t where t.user_id = ? order by t.created_at`, [userId])
+  }
+  getTopic(userId: string, id: string): Promise<{ id: string; name: string } | null> {
+    return this.one('select id, name from topics where id = ? and user_id = ?', [id, userId])
+  }
+  async createTopic(userId: string, name: string): Promise<TopicRow> {
+    const id = randomUUID()
+    const now = this.now()
+    await this.sql.run('insert into topics(id, user_id, name, created_at) values (?, ?, ?, ?)', [id, userId, name, now])
+    return { id, name, created_at: now, n: 0 }
+  }
+  renameTopic(id: string, name: string): Promise<void> {
+    return this.sql.run('update topics set name = ? where id = ?', [name, id])
+  }
+  /** Deleting a topic keeps its clips, without a topic. */
+  async deleteTopic(id: string): Promise<void> {
+    await this.sql.run('update clip_meta set topic_id = null where topic_id = ?', [id])
+    await this.sql.run('delete from topics where id = ?', [id])
+  }
+  /** Records that a document took content from a clip. */
+  addClipUse(docId: string, clipId: string): Promise<void> {
+    return this.sql.run('insert into clip_uses(doc_id, clip_id, created_at) values (?, ?, ?) on conflict do nothing', [docId, clipId, this.now()])
+  }
+  /** The clips a document took content from. */
+  async clipsUsedBy(userId: string, docId: string): Promise<ClipRow[]> {
+    const ids = (await this.sql.all<{ clip_id: string }>('select clip_id from clip_uses where doc_id = ? order by created_at desc', [docId])).map((r) => r.clip_id)
+    return this.listClips(userId, { ids })
+  }
+  /** The live documents that took content from a clip. */
+  docsUsingClip(clipId: string): Promise<{ id: string; title: string }[]> {
+    return this.sql.all("select d.id, d.title from clip_uses u join documents d on d.id = u.doc_id where u.clip_id = ? and d.kind = 'doc' and d.deleted_at is null order by u.created_at desc", [clipId])
+  }
+  /** Plain text of a clip, for AI search. */
+  async clipText(id: string): Promise<string> {
+    return (await this.one<{ text_content: string | null }>('select text_content from documents where id = ?', [id]))?.text_content ?? ''
   }
 
   // --- folders
@@ -414,7 +583,7 @@ export class Store {
   }
   /** The documents of a folder in reading order. */
   listFolderDocs(folderId: string): Promise<DocRow[]> {
-    return this.sql.all<DocRow>(`select ${Store.DOC} from documents where folder_id = ? and deleted_at is null order by created_at, id`, [folderId])
+    return this.sql.all<DocRow>(`select ${Store.DOC} from documents where folder_id = ? and kind = 'doc' and deleted_at is null order by created_at, id`, [folderId])
   }
 
   /**

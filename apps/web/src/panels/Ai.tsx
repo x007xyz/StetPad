@@ -10,10 +10,10 @@ import { RunChanges } from './Changes'
 import { Select } from '../components/ui/select'
 import { fmtDate, t } from '../i18n'
 
-/** Something the user attached to a message: a paragraph, a comment, or selected text. */
-export interface ContextItem { id: string; kind: 'block' | 'comment' | 'text'; label: string; text: string; blockIds: string[] }
+/** Something the user attached to a message: a paragraph, a comment, selected text, or (in a folder) a document. */
+export interface ContextItem { id: string; kind: 'block' | 'comment' | 'text' | 'doc'; label: string; text: string; blockIds: string[]; docId?: string }
 export interface RunRequest { instruction?: string; preset?: string; selection?: { blockIds: string[]; text?: string }; context?: ContextItem[] }
-const KIND_NAME = { block: '段落', comment: '评论', text: '选中文字' } as const
+export const KIND_NAME = { block: '段落', comment: '评论', text: '选中文字', doc: '文档' } as const
 const clip1 = (s: string, n: number): string => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t }
 export const makeLabel = (text: string): string => clip1(text, 24)
 interface Live {

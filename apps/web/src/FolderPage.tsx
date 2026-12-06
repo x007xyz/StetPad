@@ -1,8 +1,8 @@
-import { changesInBlock, content, decideAndLog, findBlock, listChanges, listDecided, type DecidedChange, type PendingChange } from '@stetpad/crdt'
+import { changesInBlock, content, decideAndLog, findBlock, listChanges, listDecided, projectBlocks, type DecidedChange, type PendingChange } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { Editor } from '@tiptap/core'
 import { editorExtensions, type EditorExtensionOptions } from './editor/extensions'
-import { ExternalLink, ListChecks, Sparkles } from 'lucide-react'
+import { ExternalLink, FileText, ListChecks, Pilcrow, Sparkles, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { IndexeddbPersistence } from 'y-indexeddb'
 import * as Y from 'yjs'
@@ -18,6 +18,7 @@ import { useBlockPreview } from './lib/useBlockPreview'
 import { useMedia } from './lib/useMedia'
 import { isImeComposing } from './lib/keyboard'
 import { cn } from './lib/utils'
+import { KIND_NAME, makeLabel, type ContextItem } from './panels/Ai'
 import { ChangesPanel, RunChanges } from './panels/Changes'
 import { SidebarToggle, useWorkspaceOptional } from './Shell'
 
@@ -78,6 +79,8 @@ export function FolderPage({ id }: { id: string }) {
   const onSection = useCallback((docId: string, s: SectionState): void => setSections((cur) => ({ ...cur, [docId]: s })), [])
 
   const ids = info?.docs.map((d) => d.id) ?? []
+  // Documents not yet shown on the page have no loaded content, so only their title can be referenced.
+  const mentionDocs = (info?.docs ?? []).map((d) => ({ id: d.id, title: d.title, blocks: () => (sections[d.id] ? projectBlocks(sections[d.id]!.ydoc, 'revised') : []) }))
   const all = ids.flatMap((d) => (sections[d] ? [{ docId: d, ...sections[d]! }] : []))
   const changes = all.flatMap((s) => s.changes)
   const decided = all.flatMap((s) => s.decided)
@@ -158,7 +161,7 @@ export function FolderPage({ id }: { id: string }) {
   const panel = (
     <div className="panel flex min-h-0 flex-1 flex-col">
       {tab === 'changes' && <ChangesPanel changes={changes} blockText={blockText} onDecide={decideMany} onFocus={focusChange} />}
-      {tab === 'ai' && <FolderAi folderId={id} changes={changes} decided={decided} blockText={blockText} onDecide={decideMany} onFocus={focusChange} disabled={ids.length === 0} />}
+      {tab === 'ai' && <FolderAi folderId={id} docs={mentionDocs} changes={changes} decided={decided} blockText={blockText} onDecide={decideMany} onFocus={focusChange} disabled={ids.length === 0} />}
     </div>
   )
   const buttons: [Tab, string, typeof Sparkles, number | boolean][] = [['changes', '修订', ListChecks, changes.length], ['ai', 'AI', Sparkles, false]]
@@ -361,12 +364,31 @@ function DocSection({ doc, first, author, trackingRef, force, onState, onRenamed
 interface Live { runId: string; title: string; steps: { detail: string; ok?: boolean; error?: string; notApplied?: number }[]; text: string; status: string; error?: string; question?: string }
 const STATUS: Record<string, string> = { running: '进行中', done: '完成', cancelled: '已取消', error: '出错', interrupted: '已中断', 'step-limit': '达到步数上限，未完成', truncated: '输出被截断', refused: '模型拒绝了请求' }
 
+interface MentionDoc { id: string; title: string; blocks: () => { blockId: string; text: string }[] }
+
+/** What "@" can reference in a folder chat: its documents, then paragraphs of the documents already loaded. */
+function mentionOptions(docs: MentionDoc[], query: string | undefined): (ContextItem & { hint: string })[] {
+  if (query === undefined) return []
+  const q = query.toLowerCase()
+  const title = (d: MentionDoc): string => d.title.trim() || t('未命名文档')
+  const ds = docs
+    .filter((d) => !q || title(d).toLowerCase().includes(q))
+    .slice(0, 5)
+    .map((d): ContextItem & { hint: string } => ({ id: 'doc:' + d.id, kind: 'doc', label: makeLabel(title(d)), hint: '', text: title(d), blockIds: [], docId: d.id }))
+  const bs = docs
+    .flatMap((d) => d.blocks().filter((b) => b.text.trim() && (!q || b.text.toLowerCase().includes(q))).map((b) => ({ d, b })))
+    .slice(0, 8)
+    .map(({ d, b }): ContextItem & { hint: string } => ({ id: `block:${d.id}:${b.blockId}`, kind: 'block', label: makeLabel(b.text), hint: makeLabel(title(d)), text: b.text, blockIds: [b.blockId], docId: d.id }))
+  return [...ds, ...bs]
+}
+
 /**
  * The AI chat of a folder: a message goes out with every document of the folder
  * as its scope. Changes come back as pending suggestions in the documents.
  */
-function FolderAi({ folderId, changes, decided, blockText, onDecide, onFocus, disabled }: {
+function FolderAi({ folderId, docs, changes, decided, blockText, onDecide, onFocus, disabled }: {
   folderId: string
+  docs: MentionDoc[]
   changes: PendingChange[]
   decided: DecidedChange[]
   blockText: (id: string) => string
@@ -381,8 +403,11 @@ function FolderAi({ folderId, changes, decided, blockText, onDecide, onFocus, di
   const [error, setError] = useState('')
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  const [refs, setRefs] = useState<ContextItem[]>([])
+  const [menu, setMenu] = useState<{ query: string; at: number; index: number } | null>(null)
   const abort = useRef<AbortController | null>(null)
   const end = useRef<HTMLDivElement>(null)
+  const area = useRef<HTMLTextAreaElement>(null)
 
   const loadHistory = useCallback(async () => {
     const r = await api<{ active: string | null; runs: RunMeta[] }>(`/folders/${folderId}/runs`)
@@ -436,14 +461,31 @@ function FolderAi({ folderId, changes, decided, blockText, onDecide, onFocus, di
     setSending(true)
     setError('')
     try {
-      const { runId } = await post<{ runId: string }>(`/folders/${folderId}/runs`, { instruction: text, modelId: model || undefined })
+      const context = refs
+      const { runId } = await post<{ runId: string }>(`/folders/${folderId}/runs`, { instruction: text, modelId: model || undefined, context: context.length ? context : undefined })
       setInput('')
-      attach(runId, text)
+      setMenu(null)
+      setRefs((cur) => cur.filter((r) => !context.includes(r)))
+      attach(runId, context.length ? `${text}\n${context.map((r) => t(`「${KIND_NAME[r.kind]}：${r.label}」`)).join(' ')}` : text)
     } catch (e) {
       setError(e instanceof Error ? e.message : '启动失败')
     } finally {
       setSending(false)
     }
+  }
+  const options = mentionOptions(docs, menu?.query)
+  const pick = (o: ContextItem): void => {
+    if (!menu) return
+    setRefs((cur) => (cur.some((r) => r.id === o.id) ? cur : [...cur, o]))
+    const cut = menu.at + 1 + menu.query.length
+    setInput((v) => v.slice(0, menu.at) + v.slice(cut))
+    setMenu(null)
+    requestAnimationFrame(() => area.current?.focus())
+  }
+  const onInput = (v: string, caret: number): void => {
+    setInput(v)
+    const m = /(^|\s)@([^\s@]*)$/.exec(v.slice(0, caret))
+    setMenu(m ? { query: m[2]!, at: caret - m[2]!.length - 1, index: 0 } : null)
   }
   const past = history.filter((r) => r.id !== live?.runId)
   const review = (runId: string) => (
@@ -492,14 +534,57 @@ function FolderAi({ folderId, changes, decided, blockText, onDecide, onFocus, di
       {error && <p className="error pad">{error}</p>}
       {noModel && <p className="error pad">没有可用的模型。请在"设置"里填写模型密钥。</p>}
       <div className="ai-input">
+        {menu && (
+          <div className="at-menu" role="listbox" aria-label="引用文档或段落">
+            {options.length === 0 && <div className="muted small at-empty">没有匹配的文档或段落</div>}
+            {options.map((o, i) => (
+              <button key={o.id} role="option" aria-selected={i === menu.index} className="at-item" data-active={i === menu.index} onMouseDown={(e) => { e.preventDefault(); pick(o) }} onMouseEnter={() => setMenu({ ...menu, index: i })}>
+                {o.kind === 'doc' ? <FileText className="size-3.5" /> : <Pilcrow className="size-3.5" />}
+                <span className="at-label" translate="no">{o.label}</span>
+                <span className="muted small" translate={o.hint ? 'no' : undefined}>{o.hint || KIND_NAME[o.kind]}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {refs.length > 0 && (
+          <div className="ref-chips">
+            {refs.map((r) => (
+              <span key={r.id} className="ref-chip">
+                {r.kind === 'doc' ? <FileText className="size-3" /> : <Pilcrow className="size-3" />}
+                <span translate="no" title={r.text}>{r.label}</span>
+                <button aria-label="移除引用" onClick={() => setRefs((cur) => cur.filter((x) => x.id !== r.id))}><X className="size-3" /></button>
+              </span>
+            ))}
+          </div>
+        )}
         <textarea
+          ref={area}
           rows={2}
           value={input}
           disabled={disabled}
           aria-label="给文件夹里的 AI 的指令"
-          placeholder={disabled ? '没有可编辑的文档' : '让 AI 处理整个文件夹…（Enter 发送）'}
-          onChange={(e) => setInput(e.target.value)}
+          placeholder={disabled ? '没有可编辑的文档' : '让 AI 处理整个文件夹…（@ 引用文档或段落，Enter 发送）'}
+          onChange={(e) => onInput(e.target.value, e.target.selectionStart)}
+          onBlur={() => setMenu(null)}
           onKeyDown={(e) => {
+            if (menu && !e.nativeEvent.isComposing) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                const n = Math.max(options.length, 1)
+                setMenu({ ...menu, index: (menu.index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n })
+                return
+              }
+              if ((e.key === 'Enter' || e.key === 'Tab') && options[menu.index]) {
+                e.preventDefault()
+                pick(options[menu.index]!)
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setMenu(null)
+                return
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               void send()

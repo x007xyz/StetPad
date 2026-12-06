@@ -143,13 +143,19 @@ npm run pack                          # 打包时自动带上 desktop/drawio
 
 ## 外部 Agent（MCP）
 
-把一篇文档作为 MCP 服务提供给 Claude Code、Codex、Pi、DSH 等。它们的修改同样以修订出现，不能替你接受或拒绝。
+让 Claude Code、Codex 等在终端里运行的 Agent 读取 Stetpad 的文档并提修订建议。它们的修改同样以修订出现，不能替你接受或拒绝。
+
+在「设置 → MCP 连接」里选 Agent、能访问的范围（全部文档或指定文件夹）和权限（可以提修订建议或只读），点「生成连接」，再按提示把命令或配置复制到 Agent 里。每个连接有自己的令牌，可以随时撤销。Agent 使用时 Stetpad 要保持打开：桥接程序每次调用都从数据目录里的 `mcp-connection.json` 找到正在运行的 Stetpad。
+
+连接后 Agent 有这些工具：`library_list`、`library_search`，以及带 `doc_id` 参数的 `document_*` 文档工具（只读连接没有修改类的工具）。
+
+开发时也可以只连一篇文档：
 
 ```bash
 pnpm --dir packages/server exec tsx src/mcp.ts --url http://127.0.0.1:8787 --token <令牌> --doc <文档 ID> --author "Pi"
 ```
 
-令牌是桌面应用的本机令牌。
+这里的令牌是桌面应用的本机令牌。
 
 ## 目录
 

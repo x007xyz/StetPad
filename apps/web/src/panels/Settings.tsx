@@ -5,6 +5,7 @@ import { Dialog, DialogContent } from '../components/ui/dialog'
 import { Select } from '../components/ui/select'
 import { t } from '../i18n'
 import { CAP_LABELS, type Capability, type Role } from './caps'
+import { AgentTokensSection } from './AgentTokens'
 import { StorageSection } from './Storage'
 
 const Providers = lazy(() => import('./Providers').then((m) => ({ default: m.Providers })))
@@ -406,6 +407,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
             <p className="muted small" style={{ marginTop: 4 }}>连接码只显示一次，粘贴到浏览器插件即可完成绑定。</p>
           </div>
         )}
+        <AgentTokensSection />
         <StorageSection />
         <h3 className="sect">AI 用量</h3>
         {usage && usage.days.length === 0 && <p className="muted small">最近 30 天没有用量。</p>}

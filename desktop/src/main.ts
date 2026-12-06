@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, Menu, safeStorage, shell } from 'electron'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
@@ -237,6 +237,34 @@ async function assertMainWindowRenders(win: BrowserWindow, timeoutMs = 20_000): 
   throw new Error(`Smoke render check failed: main window did not render a visible ${SMOKE_RENDER_SELECTOR} within ${timeoutMs / 1000}s`)
 }
 
+/** Starts the MCP bridge as an agent would and returns the names of its tools, or [] on failure. */
+function mcpToolNames(args: string[], env: NodeJS.ProcessEnv): Promise<string[]> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { env, stdio: ['pipe', 'pipe', 'ignore'] })
+    const done = (names: string[]): void => {
+      clearTimeout(timer)
+      child.kill()
+      resolve(names)
+    }
+    const timer = setTimeout(() => done([]), 20_000)
+    let out = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString('utf8')
+      for (const line of out.split('\n')) {
+        try {
+          const msg = JSON.parse(line) as { id?: number; result?: { tools?: { name: string }[] } }
+          if (msg.id === 2) done((msg.result?.tools ?? []).map((t) => t.name))
+        } catch { /* partial line */ }
+      }
+    })
+    child.on('exit', () => done([]))
+    const send = (msg: object): void => void child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '0' } } })
+    send({ method: 'notifications/initialized' })
+    send({ id: 2, method: 'tools/list' })
+  })
+}
+
 async function smoke(s: RunningServer): Promise<boolean> {
   const win = createWindow()
   if (!win) throw new Error('Smoke render check failed: main window was not created')
@@ -267,6 +295,11 @@ async function smoke(s: RunningServer): Promise<boolean> {
   const docxBytes = new Uint8Array(await docx.arrayBuffer())
   // The bridge must at least load and explain itself when run the way an agent would run it.
   const bridge = spawnSync(process.execPath, [join(__dirname, 'mcp.mjs')], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 20_000 })
+  // In library mode, the bridge finds the server through the connection file and lists its tools.
+  const agentToken = (await (await fetch(`${base}/api/agent-tokens`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'smoke', canEdit: false }) })).json()) as { id: string; token: string }
+  const { bridge: bridgeInfo } = (await (await fetch(`${base}/api/agent-tokens`, { headers: auth })).json()) as { bridge: { connectionFile: string } }
+  const libraryTools = await mcpToolNames([join(__dirname, 'mcp.mjs'), '--connect', bridgeInfo.connectionFile], { ...process.env, ELECTRON_RUN_AS_NODE: '1', STETPAD_TOKEN: agentToken.token })
+  await fetch(`${base}/api/agent-tokens/${agentToken.id}`, { method: 'DELETE', headers: auth })
   await fetch(`${base}/api/docs/${doc.id}`, { method: 'DELETE', headers: auth })
   const checks = {
     unauthorized,
@@ -276,10 +309,11 @@ async function smoke(s: RunningServer): Promise<boolean> {
     servesWebApp: page.includes('<div id="root">'),
     wordExport: docx.status === 200 && docxBytes[0] === 0x50 && docxBytes[1] === 0x4b,
     mcpBridge: bridge.status === 2 && bridge.stderr.includes('usage: mcp'),
+    mcpLibrary: libraryTools.includes('library_list') && libraryTools.includes('document_read') && !libraryTools.includes('document_replace_block'),
     pdfImport: pdfText.includes('PDF Title') && pdfText.includes('First paragraph') && pdfText.includes('"heading"'),
     keychain: safeStorage.isEncryptionAvailable() ? secrets.decrypt(secrets.encrypt('k')) === 'k' : 'unavailable',
   }
-  const ok = unauthorized === 401 && checks.localUser && checks.importExport && checks.versionOnImport && checks.servesWebApp && checks.wordExport && checks.mcpBridge && checks.pdfImport && checks.keychain !== false
+  const ok = unauthorized === 401 && checks.localUser && checks.importExport && checks.versionOnImport && checks.servesWebApp && checks.wordExport && checks.mcpBridge && checks.mcpLibrary && checks.pdfImport && checks.keychain !== false
   console.log(JSON.stringify({ ok, packaged: app.isPackaged, electron: process.versions.electron, models: models.models?.length ?? 0, checks }))
   return ok
 }

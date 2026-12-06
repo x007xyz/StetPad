@@ -30,6 +30,9 @@ export interface ClipFilter { read?: boolean; used?: boolean; type?: ClipType; s
 /** A one-level subject of the resource library, separate from document folders. */
 export interface TopicRow { id: string; name: string; created_at: number; n: number }
 /** A single-level group of documents, owned by its creator. */
+/** A long-lived token an external agent's MCP bridge uses. `folders` null: every document. */
+export interface AgentTokenRow { id: string; name: string; folders: string[] | null; can_edit: boolean; created_at: number; last_used_at: number }
+export interface AgentScope { tokenId: string; folders: string[] | null; canEdit: boolean }
 export interface FolderRow { id: string; user_id: string; space_id: string | null; name: string; created_at: number }
 export interface VersionRow {
   id: string; document_id: string; label: string | null; trigger: string; author: string
@@ -208,6 +211,7 @@ export class Store {
       create table if not exists topics(id text primary key, user_id text not null, name text not null, created_at ${int} not null);
       create table if not exists clip_uses(doc_id text not null, clip_id text not null, created_at ${int} not null, primary key(doc_id, clip_id));
       create index if not exists clip_uses_clip on clip_uses(clip_id);
+      create table if not exists agent_tokens(id text primary key, user_id text not null, name text not null, token_hash text unique not null, folders text, can_edit ${int} not null, created_at ${int} not null, last_used_at ${int} not null);
     `)
     // Columns added after the first release. Each statement fails harmlessly when the column exists.
     for (const stmt of [
@@ -369,27 +373,30 @@ export class Store {
    * Live documents the user can read whose title or text contains `q` (case-insensitive substring).
    * Title matches first, then most recently updated. At most 30.
    */
-  async searchDocs(userId: string, q: string, kind: 'doc' | 'clip' = 'doc', limit = 30): Promise<SearchHit[]> {
+  /** `folders`: only documents in these folders (an agent connection's scope); null searches everything. */
+  async searchDocs(userId: string, q: string, kind: 'doc' | 'clip' = 'doc', limit = 30, folders: string[] | null = null): Promise<SearchHit[]> {
     const query = foldSearchText(q)
-    if (!query) return []
+    if (!query || folders?.length === 0) return []
+    const inFolders = folders ? ` and folder_id in (${folders.map(() => '?').join(', ')})` : ''
+    const folderArgs = folders ?? []
     type Row = DocRow & { text_content: string | null; title_match: number }
     // Trigrams need at least three characters; shorter queries scan.
     const rows = this.fts && [...query].length >= 3 ? await this.sql.all<Row>(
       `select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
       from documents where id in (
         select m.doc_id from doc_fts1 f join doc_fts1_ids m on m.rid = f.rowid where doc_fts1 match ?
-      ) and deleted_at is null and kind = ? and ${Store.SCOPE}
+      ) and deleted_at is null and kind = ? and ${Store.SCOPE}${inFolders}
       -- The index can match characters it does not tell apart (U+FFFD..U+FFFF), so hits are checked against the text.
       and (instr(search_fold(title), ?) > 0 or instr(search_fold(text_content), ?) > 0)
       order by title_match desc, updated_at desc limit ${Math.max(1, Math.floor(limit))}`,
-      [query, `"${query.replaceAll('"', '""')}"`, kind, userId, query, query],
+      [query, `"${query.replaceAll('"', '""')}"`, kind, userId, ...folderArgs, query, query],
     ) : await this.sql.all<Row>(
       `select * from (
         select ${Store.DOC}, text_content, instr(search_fold(title), ?) > 0 as title_match
-        from documents where deleted_at is null and kind = ? and ${Store.SCOPE}
+        from documents where deleted_at is null and kind = ? and ${Store.SCOPE}${inFolders}
       ) where title_match or instr(search_fold(text_content), ?) > 0
       order by title_match desc, updated_at desc limit ${Math.max(1, Math.floor(limit))}`,
-      [query, kind, userId, query],
+      [query, kind, userId, ...folderArgs, query],
     )
     return rows.map((row) => ({
       id: row.id, title: row.title, space_id: row.space_id, folder_id: row.folder_id, updated_at: row.updated_at,
@@ -947,5 +954,38 @@ export class Store {
   }
   deleteClipperToken(userId: string, id: string): Promise<void> {
     return this.sql.run('delete from clipper_tokens where id = ? and user_id = ?', [id, userId])
+  }
+
+  // --- external agent (MCP) tokens
+  async createAgentToken(userId: string, opts: { name: string; folders: string[] | null; canEdit: boolean }): Promise<AgentTokenRow & { token: string }> {
+    const id = randomUUID()
+    const token = 'agt_' + randomBytes(24).toString('base64url')
+    const name = opts.name.trim().slice(0, 60) || '外部 Agent'
+    const now = this.now()
+    await this.sql.run(
+      'insert into agent_tokens(id, user_id, name, token_hash, folders, can_edit, created_at, last_used_at) values (?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, userId, name, Store.hashToken(token), opts.folders ? JSON.stringify(opts.folders) : null, opts.canEdit ? 1 : 0, now, now],
+    )
+    return { id, name, folders: opts.folders, can_edit: opts.canEdit, created_at: now, last_used_at: now, token }
+  }
+  async userByAgentToken(token: string): Promise<{ user: User; scope: AgentScope } | null> {
+    if (!token.startsWith('agt_')) return null
+    const row = await this.one<{ id: string; email: string; token_id: string; folders: string | null; can_edit: number }>(
+      'select u.id, u.email, t.id as token_id, t.folders, t.can_edit from agent_tokens t join users u on u.id = t.user_id where t.token_hash = ?',
+      [Store.hashToken(token)],
+    )
+    if (!row) return null
+    await this.sql.run('update agent_tokens set last_used_at = ? where id = ?', [this.now(), row.token_id])
+    return { user: { id: row.id, email: row.email }, scope: { tokenId: row.token_id, folders: row.folders ? (JSON.parse(row.folders) as string[]) : null, canEdit: !!Number(row.can_edit) } }
+  }
+  async listAgentTokens(userId: string): Promise<AgentTokenRow[]> {
+    const rows = await this.sql.all<{ id: string; name: string; folders: string | null; can_edit: number; created_at: number; last_used_at: number }>(
+      'select id, name, folders, can_edit, created_at, last_used_at from agent_tokens where user_id = ? order by created_at desc',
+      [userId],
+    )
+    return rows.map((r) => ({ ...r, folders: r.folders ? (JSON.parse(r.folders) as string[]) : null, can_edit: !!Number(r.can_edit) }))
+  }
+  deleteAgentToken(userId: string, id: string): Promise<void> {
+    return this.sql.run('delete from agent_tokens where id = ? and user_id = ?', [id, userId])
   }
 }

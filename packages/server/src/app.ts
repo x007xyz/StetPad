@@ -1,6 +1,6 @@
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
-import { type CommentView, listComments, projectBlocks, } from '@stetpad/crdt'
+import { blocks as yBlocks, type CommentView, insertBlock, listComments, newBlockId, newChangeId, projectBlocks, trackedInsertBlock } from '@stetpad/crdt'
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { createHash, randomBytes } from 'node:crypto'
@@ -14,7 +14,8 @@ import { AssetFiles, newAssetId, parseRange, TooLargeError } from './assets'
 import { backupDatabase, backupDue } from './backup'
 import { collectAssets, referencedAssetIds } from './gc'
 import { Collab, } from './collab'
-import { docFromBlocks, pdfPageCount, renderPdfPage, } from './content'
+import { sanitizeBlocks } from './sanitize-blocks'
+import { type Block, docFromBlocks, pdfPageCount, renderPdfPage } from './content'
 import { sqliteSql, Store, type FolderRow, type Sql, type User } from './db'
 import { Adapters } from './adapters'
 import { ExternalAgents, parseStoredAgents, } from './external'
@@ -46,6 +47,7 @@ import { buildVtt, TRANSCRIBE_LIMIT, transcribeProviderOf, transcribeVideo, type
 import type { Access, Env, RouteDeps } from './routes/context'
 import { registerFolderRoutes, registerSearchRoutes, registerTrashRoutes } from './routes/library'
 import { registerModelRoutes } from './routes/models'
+import { registerResourceRoutes } from './routes/resources'
 import { registerTransferRoutes } from './routes/transfer'
 import { registerUploadRoutes } from './routes/uploads'
 import { registerVersionRoutes } from './routes/versions'
@@ -132,6 +134,8 @@ export interface RunningServer {
   applyRetention: (opts?: { now?: number }) => Promise<{ versions: number; events: number }>
   /** Backs up the database now, whether or not one is due. Null when backups are off or the database cannot be copied. */
   backupNow: () => Promise<string | null>
+  /** Appends blocks to a document, directly or as one tracked suggestion (tests). */
+  appendBlocks: (docId: string, blocks: Block[], opts?: { asSuggestion?: boolean }) => Promise<void>
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -191,8 +195,9 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
 
   const collab = new Collab(store, async (token, documentId) => {
     const user = await userByToken(token)
-    const doc = await store.getDoc(documentId)
-    return user && doc && doc.user_id === user.id ? { user, readOnly: false } : null
+    const doc = await store.liveKind(documentId)
+    // A library clip opens read-only: it is a saved copy of a page, never edited.
+    return user && doc && doc.user_id === user.id ? { user, readOnly: doc.kind === 'clip' } : null
   })
 
   /** A saved key, sealed again when it was stored before a keychain became available. */
@@ -713,6 +718,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   registerVersionRoutes(api, routeDeps)
   registerTransferRoutes(api, routeDeps)
   registerModelRoutes(api, routeDeps)
+  registerResourceRoutes(api, routeDeps)
 
   // --- agent runs
   api.get('/docs/:id/runs', async (c) => {
@@ -1298,6 +1304,14 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     purgeTrash,
     applyRetention,
     backupNow,
+    appendBlocks: (docId, raw, opts = {}) => collab.withDoc(docId, (doc) => {
+      const list = sanitizeBlocks(raw)
+      const start = yBlocks(doc).length
+      const changeId = opts.asSuggestion ? newChangeId() : null
+      doc.transact(() => list.forEach((b, i) => changeId
+        ? trackedInsertBlock(doc, start + i, newBlockId(), '', { author: 'test' }, { changeId, type: b.type, attrs: b.attrs, delta: b.delta })
+        : insertBlock(doc, start + i, newBlockId(), '', b.type, b.attrs, b.delta)))
+    }),
     close: async () => {
       if (gcTimers.first) clearTimeout(gcTimers.first)
       if (gcTimers.daily) clearInterval(gcTimers.daily)

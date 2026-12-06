@@ -1,6 +1,6 @@
 
 import { MAX_IMPORT_BLOCKS } from '@stetpad/clip'
-import { blocks as yBlocks, insertBlock, newBlockId, newChangeId, projectBlocks, trackedInsertBlock } from '@stetpad/crdt'
+import { projectBlocks } from '@stetpad/crdt'
 import { createHash } from 'node:crypto'
 import * as Y from 'yjs'
 import { newAssetId, TooLargeError } from '../assets'
@@ -109,57 +109,6 @@ export function registerTransferRoutes(api: Api, { store, collab, files, renderC
       ...(folder ? { folder_id: folder.folder.id } : {}),
       ...(omittedBlockCount > 0 ? { omittedBlockCount } : {}),
     })
-  })
-  api.post('/docs/:id/clip', async (c) => {
-    const d = await docFor(c, c.req.param('id'))
-    if (!d) return notFound(c)
-    const body = await c.req.json<{ blocks?: unknown[]; asSuggestion?: boolean; author?: unknown; reason?: unknown }>().catch(() => ({} as { blocks?: unknown[]; asSuggestion?: boolean; author?: unknown; reason?: unknown }))
-    if (body.author !== undefined && typeof body.author !== 'string') return c.json({ error: '作者必须是字符串' }, 400)
-    if (body.reason !== undefined && typeof body.reason !== 'string') return c.json({ error: '原因必须是字符串' }, 400)
-    if (!Array.isArray(body.blocks) || body.blocks.length === 0) return c.json({ error: '没有可写入的内容' }, 400)
-    const clean = sanitizeBlocks(body.blocks)
-    if (clean.length === 0) return c.json({ error: '没有可写入的内容' }, 400)
-    const asSuggestion = body.asSuggestion !== false
-    const author = (body.author?.trim() || '网页剪藏').slice(0, 40)
-    const reason = (body.reason?.trim() || '来自浏览器网页剪藏').slice(0, 120)
-
-    let changeId: string | null = null
-    let insertedCount = 0
-    await collab.withDoc(d.doc.id, (doc) => {
-      const existing = projectBlocks(doc, 'physical')
-      const onlyBlank = existing.length === 1 && existing[0]!.type === 'paragraph' && existing[0]!.text === ''
-      const toInsert = !onlyBlank && existing.length > 0 && clean[0]?.type !== 'divider'
-        ? [{ type: 'divider', attrs: {}, delta: [] } as Block, ...clean]
-        : clean
-      const start = yBlocks(doc).length
-      if (asSuggestion) {
-        changeId = newChangeId()
-        doc.transact(() => {
-          toInsert.forEach((b, i) => {
-            trackedInsertBlock(doc, start + i, newBlockId(), '', { author, reason }, {
-              changeId: changeId!,
-              type: b.type,
-              attrs: b.attrs,
-              delta: b.delta,
-            })
-          })
-        })
-      } else {
-        doc.transact(() => {
-          if (onlyBlank) {
-            const frag = yBlocks(doc)
-            if (frag.length === 1) doc.getXmlFragment('content').delete(0, 1)
-          }
-          const baseIndex = yBlocks(doc).length
-          toInsert.forEach((b, i) => {
-            insertBlock(doc, baseIndex + i, newBlockId(), '', b.type, b.attrs, b.delta)
-          })
-        })
-      }
-      insertedCount = toInsert.length
-    })
-    if (!asSuggestion) await collab.snapshot(d.doc.id, 'import', c.get('user').email)
-    return c.json({ ok: true, docId: d.doc.id, changeId, blockCount: insertedCount })
   })
   /** One export for GET (no browser renders) and POST (`clientSvgs`: the browser's mermaid SVGs). */
   const exportDoc = async (c: Ctx, doc: DocRow, format: string, view: 'revised' | 'original', clientSvgs?: Record<string, string>, rasters?: Record<string, { png: Uint8Array; width: number; height: number }>) => {

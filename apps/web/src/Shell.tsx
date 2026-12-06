@@ -1,7 +1,8 @@
-import { ChevronRight, ChevronsLeft, FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, PanelLeft, Pencil, Plus, Search, Settings as SettingsIcon, Trash, Trash2 } from 'lucide-react'
+import { BookMarked, ChevronRight, ChevronsLeft, FilePlus2, FileText, Folder as FolderIcon, FolderInput, FolderPlus, PanelLeft, Pencil, Plus, Search, Settings as SettingsIcon, Trash, Trash2 } from 'lucide-react'
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { api, ApiError, post, type DocMeta, type Folder } from './api'
+import { api, ApiError, post, type ClipCounts, type DocMeta, type Folder } from './api'
 import { go, type Session } from './App'
+import { t } from './i18n'
 import { ConfirmHost, confirmAction } from './components/confirm'
 import { Button } from './components/ui/button'
 import { Dialog, SheetContent } from './components/ui/dialog'
@@ -28,6 +29,9 @@ interface Ctx {
   createDoc: (event?: MouseEvent<HTMLButtonElement>) => Promise<void>
   removeDoc: (d: DocMeta) => Promise<void>
   notify: (text: string, options?: { error?: boolean }) => void
+  /** Library clips not opened yet. */
+  unreadCount: number
+  reloadLibrary: () => Promise<void>
   /** Bumped whenever the shell moves a document to the trash. */
   trashVersion: number
   openSearch: () => void
@@ -67,7 +71,7 @@ export function SidebarToggle({ className }: { className?: string }) {
   )
 }
 
-export function Shell({ session, activeId, activeFolderId, trashActive, children }: { session: Session; activeId?: string; activeFolderId?: string; trashActive?: boolean; children: ReactNode }) {
+export function Shell({ session, activeId, activeFolderId, trashActive, libraryActive, children }: { session: Session; activeId?: string; activeFolderId?: string; trashActive?: boolean; libraryActive?: boolean; children: ReactNode }) {
   const isMobile = useMedia('(max-width: 767px)')
   const [docs, setDocs] = useState<DocMeta[] | null>(null)
   const [folders, setFolders] = useState<Folder[]>([])
@@ -75,8 +79,9 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
   const [mobileOpen, setMobileOpen] = useState(false)
   const [settings, setSettings] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [toast, setToast] = useState<{ text: string; nonce: number; error?: boolean } | null>(null)
+  const [toast, setToast] = useState<{ text: string; nonce: number; error?: boolean; trash?: boolean } | null>(null)
   const [trashVersion, setTrashVersion] = useState(0)
+  const [unreadCount, setUnreadCount] = useState(0)
   const reloadVersion = useRef(0)
   const creatingDoc = useRef(false)
   const notify = useCallback((text: string, options?: { error?: boolean }): void => {
@@ -90,16 +95,26 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
     setDocs(d)
     setFolders(f)
   }, [])
+  const reloadLibrary = useCallback(async (): Promise<void> => {
+    setUnreadCount((await api<ClipCounts>('/library/counts').catch(() => null))?.unread ?? 0)
+  }, [])
   useEffect(() => {
     void reload()
-  }, [reload, activeId])
+    void reloadLibrary()
+  }, [reload, reloadLibrary, activeId])
+  useEffect(() => {
+    // Clips arrive from the browser extension, so refresh the unread count when the window regains focus.
+    const onFocus = (): void => { void reloadLibrary() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [reloadLibrary])
 
   const createDoc = useCallback(async (event?: MouseEvent<HTMLButtonElement>): Promise<void> => {
     if ((event && event.detail > 1) || creatingDoc.current) return
     creatingDoc.current = true
     setMobileOpen(false)
     try {
-      go({ page: 'doc', id: (await post<DocMeta>('/docs')).id })
+      go({ page: 'doc', id: (await post<DocMeta>('/docs', { title: t('未命名文档') })).id })
     } catch {
       notify('新建文档失败，请重试。', { error: true })
     } finally {
@@ -117,7 +132,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
     setTrashVersion((v) => v + 1)
     await reload()
     if (d.id === activeId) go({ page: 'home' })
-    setToast({ text: `"${d.title}" 已移到回收站`, nonce: Date.now() })
+    setToast({ text: `"${d.title}" 已移到回收站`, nonce: Date.now(), trash: true })
   }, [reload, activeId])
   const openSearch = useCallback((): void => {
     setMobileOpen(false)
@@ -145,7 +160,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
   const createFolder = useCallback(async (): Promise<void> => {
     let f: Folder
     try {
-      f = await post<Folder>('/folders', { name: '新建文件夹' })
+      f = await post<Folder>('/folders', { name: t('新建文件夹') })
     } catch (err) {
       notify(err instanceof ApiError ? err.message : '新建文件夹失败，请重试。', { error: true })
       return
@@ -195,8 +210,8 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
   }, [isMobile])
 
   const ctx: Ctx = useMemo(() => ({
-    session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, trashVersion, openSearch, sidebarOpen, toggleSidebar, openSettings: () => setSettings(true), isMobile,
-  }), [session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, trashVersion, openSearch, sidebarOpen, toggleSidebar, isMobile])
+    session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, unreadCount, reloadLibrary, trashVersion, openSearch, sidebarOpen, toggleSidebar, openSettings: () => setSettings(true), isMobile,
+  }), [session, docs, folders, createFolder, renameFolder, removeFolder, moveDoc, reload, createDoc, removeDoc, notify, unreadCount, reloadLibrary, trashVersion, openSearch, sidebarOpen, toggleSidebar, isMobile])
 
   const sidebar = (
     <SidebarBody
@@ -204,6 +219,7 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
       activeId={activeId}
       activeFolderId={activeFolderId}
       trashActive={trashActive}
+      libraryActive={libraryActive}
       onNavigate={() => setMobileOpen(false)}
     />
   )
@@ -227,25 +243,25 @@ export function Shell({ session, activeId, activeFolderId, trashActive, children
         )}
         {searchOpen && <SearchDialog onClose={() => setSearchOpen(false)} />}
         <ConfirmHost />
-        {toast && <Toast key={toast.nonce} text={toast.text} error={toast.error} onClose={() => setToast(null)} />}
+        {toast && <Toast key={toast.nonce} text={toast.text} error={toast.error} trash={toast.trash} onClose={() => setToast(null)} />}
       </TooltipProvider>
     </WorkspaceCtx.Provider>
   )
 }
 
-/** A short notice at the bottom of the screen, with one follow-up action. */
-function Toast({ text, error, onClose }: { text: string; error?: boolean; onClose: () => void }) {
+/** A short notice at the bottom of the screen; a deletion notice links to the trash. */
+function Toast({ text, error, trash, onClose }: { text: string; error?: boolean; trash?: boolean; onClose: () => void }) {
   return (
     <div role={error ? 'alert' : 'status'} className="fixed bottom-4 left-1/2 z-[70] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-popover px-4 py-2 text-sm text-popover-foreground shadow-lg">
       <span className={cn('min-w-0', error ? 'break-words text-destructive' : 'truncate')}>{text}</span>
-      {!error && <button className="shrink-0 font-medium text-link hover:underline" onClick={() => { onClose(); go({ page: 'trash' }) }}>查看回收站</button>}
+      {trash && <button className="shrink-0 font-medium text-link hover:underline" onClick={() => { onClose(); go({ page: 'trash' }) }}>查看回收站</button>}
       <button className="shrink-0 text-muted-foreground hover:text-foreground" aria-label="关闭提示" onClick={onClose}>×</button>
     </div>
   )
 }
 
-function SidebarBody({ ctx, activeId, activeFolderId, trashActive, onNavigate }: {
-  ctx: Ctx; activeId?: string; activeFolderId?: string; trashActive?: boolean; onNavigate: () => void
+function SidebarBody({ ctx, activeId, activeFolderId, trashActive, libraryActive, onNavigate }: {
+  ctx: Ctx; activeId?: string; activeFolderId?: string; trashActive?: boolean; libraryActive?: boolean; onNavigate: () => void
 }) {
   const { docs, folders, createFolder, renameFolder, removeFolder, moveDoc, createDoc, removeDoc, openSearch, toggleSidebar, openSettings, isMobile } = ctx
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(read('aiw.folders.collapsed').split(',').filter(Boolean)))
@@ -322,6 +338,11 @@ function SidebarBody({ ctx, activeId, activeFolderId, trashActive, onNavigate }:
           <Search className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">搜索文档</span>
           <kbd className="shrink-0 rounded border border-border px-1 font-sans text-[11px]">{/Mac|iPhone|iPad|iPod/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>
+        </button>
+        <button className={cn('mt-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-accent', libraryActive && 'bg-accent')} aria-current={libraryActive ? 'page' : undefined} onClick={() => { go({ page: 'library' }); onNavigate() }}>
+          <BookMarked className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">资料库</span>
+          {ctx.unreadCount > 0 && <span className="shrink-0 rounded-full bg-accent px-1.5 text-[11px] text-muted-foreground" aria-label={`未读 ${ctx.unreadCount}`}>{ctx.unreadCount}</span>}
         </button>
       </div>
 

@@ -69,21 +69,13 @@ describe('document package', () => {
     const mp4 = (await (await send(h, `/docs/${doc.id}/assets`, { method: 'POST', body: VIDEO, type: 'video/mp4' })).json()).id as string
     src = { id: doc.id, png, mp4 }
     // Image and video blocks, inserted directly.
-    const inserted = await send(h, `/docs/${doc.id}/clip`, {
-      method: 'POST',
-      json: {
-        asSuggestion: false,
-        blocks: [
+    await h.server.appendBlocks(doc.id, [
           { type: 'paragraph', attrs: {}, delta: [{ insert: 'Intro text' }] },
           { type: 'image', attrs: { src: `/files/${png}`, alt: 'dot' }, delta: [] },
           { type: 'video', attrs: { src: `/files/${mp4}`, kind: 'file', title: 'clip', caption: '' }, delta: [] },
-        ],
-      },
-    })
-    expect(inserted.status).toBe(200)
+    ])
     // A pending suggestion: a paragraph the editor would show as tracked.
-    const suggested = await send(h, `/docs/${doc.id}/clip`, { method: 'POST', json: { asSuggestion: true, blocks: [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'suggested line' }] }] } })
-    expect(suggested.status).toBe(200)
+    await h.server.appendBlocks(doc.id, [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'suggested line' }] }], { asSuggestion: true })
     const named = await send(h, `/docs/${doc.id}/versions`, { method: 'POST', json: { label: 'named' } })
     expect(named.status).toBe(200)
     srcMd = await md(h, doc.id)

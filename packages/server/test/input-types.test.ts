@@ -49,10 +49,6 @@ describe('document input types', () => {
     expect(await call(`/api/docs/${docId}/versions`, 'POST', { label })).toEqual({ status: 400, body: { error: expect.any(String) } })
   })
 
-  it.each(['author', 'reason'])('rejects non-string clip %s', async (field) => {
-    expect(await call(`/api/docs/${docId}/clip`, 'POST', { blocks, [field]: 4 })).toEqual({ status: 400, body: { error: expect.any(String) } })
-  })
-
   describe('chat titles and run instructions', () => {
     let chatId: string
     let folderId: string
@@ -130,13 +126,6 @@ describe('document input types', () => {
     expect(result.body.id === null || typeof result.body.id === 'string').toBe(true)
   })
 
-  it.each([{}, { author: '', reason: '' }, { author: 'Browser', reason: 'Saved page', asSuggestion: false }])('accepts optional clip metadata (%j)', async (body) => {
-    expect(await call(`/api/docs/${docId}/clip`, 'POST', { blocks, ...body })).toMatchObject({ status: 200, body: { ok: true, blockCount: expect.any(Number) } })
-  })
-
-  it('rejects empty clip content', async () => {
-    expect(await call(`/api/docs/${docId}/clip`, 'POST', { blocks: [] })).toEqual({ status: 400, body: { error: expect.any(String) } })
-  })
 
   describe('rename and create routes', () => {
     let folderId: string

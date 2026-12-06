@@ -187,3 +187,21 @@ export interface NotifyResult { ai: boolean }
 export function notifyComment(docId: string, commentId: string, reply?: number): Promise<boolean> {
   return post<NotifyResult>(`/docs/${docId}/comments/${commentId}/notify`, reply === undefined ? {} : { reply }).then((r) => r.ai).catch(() => false)
 }
+
+export type ClipType = 'article' | 'video' | 'tool' | 'post' | 'paper' | 'other'
+export const CLIP_TYPES: { value: ClipType; label: string }[] = [
+  { value: 'article', label: '文章' }, { value: 'video', label: '视频' }, { value: 'tool', label: '工具' },
+  { value: 'post', label: '帖子' }, { value: 'paper', label: '论文' }, { value: 'other', label: '其他' },
+]
+export const clipTypeLabel = (t: ClipType): string => CLIP_TYPES.find((c) => c.value === t)?.label ?? '其他'
+/** A clipped page in the resource library. Its body is read-only. */
+export interface Clip {
+  id: string; title: string; created_at: number; updated_at: number
+  url: string; canonical_url: string; site_name: string; author: string; published_at: string
+  summary: string; note: string; processing: string; topic_id: string | null
+  read: boolean; type: ClipType; source: string; cover: string; used: number
+}
+export interface ClipBlock { id: string; type: string; attrs: Record<string, unknown>; delta: { insert: string; attributes?: Record<string, unknown> }[] }
+export type ClipDetail = Clip & { blocks: ClipBlock[]; usedBy: { id: string; title: string }[] }
+export interface Topic { id: string; name: string; created_at: number; n: number }
+export interface ClipCounts { total: number; unread: number }

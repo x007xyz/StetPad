@@ -1,4 +1,4 @@
-import { decide, listChanges, projectBlocks } from '@stetpad/crdt'
+import { projectBlocks } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -178,80 +178,37 @@ describe('clipper server', () => {
     expect(exported.body.trimEnd().split('\n\n')).toEqual(paragraphs.slice(0, 2000))
   })
 
-  it('creates documents directly into a folder and clips blocks live as tracked suggestions or direct append', async () => {
-    const manual = await call('/api/clipper/tokens', { method: 'POST', body: JSON.stringify({ name: 'Clipper' }) })
-    const clipToken = manual.body.token as string
-
-    const folder = (await call('/api/folders', { method: 'POST', body: JSON.stringify({ name: '调研资料' }) }, clipToken)).body as { id: string }
-    const doc = (await call('/api/import/create', {
+  it('lets a paired clipper save pages into the library, read-only', async () => {
+    const clipToken = (await call('/api/clipper/tokens', { method: 'POST', body: JSON.stringify({ name: 'Clipper' }) })).body.token as string
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    const asset = await call('/api/library/assets', { method: 'POST', body: png, headers: { 'content-type': 'image/png' } }, clipToken)
+    expect(asset.status).toBe(200)
+    const saved = await call('/api/library/clips', {
       method: 'POST',
       body: JSON.stringify({
-        title: 'Clipped Note',
-        folderId: folder.id,
-        blocks: [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'Initial paragraph.' }] }],
-      }),
-    }, clipToken)).body as { id: string; folder_id: string }
-    expect(doc.folder_id).toBe(folder.id)
-    const folderDetail = (await call(`/api/folders/${folder.id}`, {}, clipToken)).body as { docs: { id: string }[] }
-    expect(folderDetail.docs.some((d) => d.id === doc.id)).toBe(true)
-
-    const { doc: liveDoc } = open(doc.id, clipToken)
-    await until(() => projectBlocks(liveDoc, 'physical').length === 1, 'initial doc synced')
-
-    // Append as suggestion (default)
-    const clipped = await call(`/api/docs/${doc.id}/clip`, {
-      method: 'POST',
-      body: JSON.stringify({
-        author: '网页剪藏',
-        reason: '来自 Example.com',
+        url: 'https://example.com/post?utm_source=x#top', title: 'Example post', siteName: 'Example',
         blocks: [
-          { type: 'heading', attrs: { level: 2 }, delta: [{ insert: 'Excerpt' }] },
-          {
-            type: 'paragraph',
-            attrs: {},
-            delta: [
-              { insert: 'Key ', attributes: { bold: {} } },
-              { insert: 'source', attributes: { link: { href: 'https://example.com' } } },
-              { insert: ' bad', attributes: { link: { href: 'javascript:alert(1)' } } },
-            ],
-          },
+          { type: 'paragraph', attrs: {}, delta: [{ insert: 'Key ', attributes: { bold: {} } }, { insert: 'bad', attributes: { link: { href: 'javascript:alert(1)' } } }] },
+          { type: 'image', attrs: { src: asset.body.url }, delta: [] },
         ],
       }),
     }, clipToken)
-    expect(clipped.status).toBe(200)
-    expect(clipped.body.changeId).toBeTruthy()
-    const changeId = clipped.body.changeId as string
+    expect(saved.status).toBe(200)
+    const clip = saved.body.clip as { id: string; read: boolean; canonical_url: string }
+    expect(clip).toMatchObject({ read: false, source: 'Example', canonical_url: 'https://example.com/post' })
+    expect((await call(`/files/${asset.body.id}`, {}, clipToken)).status).toBe(200)
 
-    await until(() => listChanges(liveDoc).length === 1, 'tracked clip arrives live')
-    expect(projectBlocks(liveDoc, 'original').map((b) => b.text)).toEqual(['Initial paragraph.'])
-    const rev = projectBlocks(liveDoc, 'revised')
-    expect(rev.map((b) => b.type)).toEqual(['paragraph', 'divider', 'heading', 'paragraph'])
-    expect(rev[3]!.state).toBe('ins')
-    // javascript: link sanitized away while https link preserved
-    expect(rev[3]!.delta).toEqual([
-      { insert: 'Key ', attributes: { bold: {} } },
-      { insert: 'source', attributes: { link: { href: 'https://example.com' } } },
-      { insert: ' bad' },
-    ])
-
-    // Accept the suggestion and verify compaction preserves rich text
-    decide(liveDoc, changeId, 'accept')
-    await until(() => listChanges(liveDoc).length === 0, 'accepted clip compacted')
-    expect(projectBlocks(liveDoc, 'revised')).toHaveLength(4)
-
-    // Direct append (asSuggestion: false) onto a fresh empty doc replaces the blank line cleanly
-    const blank = (await call('/api/docs', { method: 'POST', body: JSON.stringify({ title: 'Blank' }) }, clipToken)).body as { id: string }
-    const direct = await call(`/api/docs/${blank.id}/clip`, {
-      method: 'POST',
-      body: JSON.stringify({
-        asSuggestion: false,
-        blocks: [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'Direct body' }] }],
-      }),
-    }, clipToken)
-    expect(direct.status).toBe(200)
-    expect(direct.body.changeId).toBeNull()
-    const md = (await call(`/api/docs/${blank.id}/export?format=md`, {}, clipToken)).body as string
-    expect(md).toBe('Direct body\n')
+    // A clip is not a document: document routes do not see it, and the page opens read-only.
+    expect((await call(`/api/docs/${clip.id}/export?format=md`, {}, clipToken)).status).toBe(404)
+    expect(((await call('/api/docs', {}, clipToken)).body as { id: string }[]).some((d) => d.id === clip.id)).toBe(false)
+    const { doc: live, provider } = open(clip.id, clipToken)
+    await until(() => projectBlocks(live, 'physical').length === 2, 'clip synced')
+    live.getXmlFragment('content').delete(0, 1)
+    await new Promise((r) => setTimeout(r, 300))
+    provider.destroy()
+    const read = (await call(`/api/library/clips/${clip.id}`, {}, clipToken)).body as { blocks: { delta: unknown[] }[] }
+    expect(read.blocks).toHaveLength(2)
+    expect(read.blocks[0]!.delta).toEqual([{ insert: 'Key ', attributes: { bold: {} } }, { insert: 'bad' }])
   })
 })
 

@@ -148,7 +148,8 @@ async function handleDeepLink(rawUrl: string): Promise<void> {
     if (!win) return
     const doc = u.searchParams.get('doc')
     const folder = u.searchParams.get('folder')
-    const hash = doc ? `#/d/${encodeURIComponent(doc)}` : folder ? `#/f/${encodeURIComponent(folder)}` : '#/'
+    const clip = u.searchParams.get('clip')
+    const hash = doc ? `#/d/${encodeURIComponent(doc)}` : clip ? `#/c/${encodeURIComponent(clip)}` : folder ? `#/f/${encodeURIComponent(folder)}` : '#/'
     void win.loadURL(`http://127.0.0.1:${server.port}/${hash}`)
     return
   }

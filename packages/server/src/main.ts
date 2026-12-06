@@ -17,6 +17,7 @@ const server = await startServer({
   drawioDir: process.env.AIW_DRAWIO_DIR ? resolve(process.env.AIW_DRAWIO_DIR) : undefined,
   assetGraceDays: process.env.AIW_ASSET_GRACE_DAYS ? Number(process.env.AIW_ASSET_GRACE_DAYS) : undefined,
   mcpCommand: { command: join(here, '../node_modules/.bin/tsx'), args: [join(here, 'mcp.ts')] },
+  skillDir: join(here, '../../../skills/stetpad'),
 })
 console.log(`stetpad server on http://127.0.0.1:${server.port}`)
 if (!process.env.AIW_TOKEN) console.log(`token: ${server.token}`)

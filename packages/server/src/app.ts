@@ -6,6 +6,7 @@ import { streamSSE } from 'hono/streaming'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { WebSocketServer } from 'ws'
 import * as Y from 'yjs'
@@ -17,6 +18,7 @@ import { Collab, } from './collab'
 import { sanitizeBlocks } from './sanitize-blocks'
 import { type Block, docFromBlocks, pdfPageCount, renderPdfPage } from './content'
 import { sqliteSql, Store, type AgentScope, type DocRow, type FolderRow, type Sql, type User } from './db'
+import { addToClaude, bridgeLaunch, claudeAddArgs, codexBlock, codexConfigFile, type ConnectTarget, installSkill, skillDest, TARGET_LABEL, writeCodexConfig } from './connect'
 import { Adapters } from './adapters'
 import { ExternalAgents, parseStoredAgents, } from './external'
 import { generateText } from 'ai'
@@ -75,6 +77,10 @@ export interface ServerConfig {
   sql?: Sql
   /** How to start the MCP bridge for external agents: command and leading arguments. */
   mcpCommand?: { command: string; args: string[]; env?: Record<string, string> }
+  /** The Stetpad agent skill folder (with SKILL.md) that one-click connect installs. */
+  skillDir?: string
+  /** The user's home, where agents keep their config. Default: the OS home directory. */
+  homeDir?: string
   /** Runs downloaded JavaScript ACP adapters as Node. Default: this process's executable. */
   nodeCommand?: { command: string; env?: Record<string, string> }
   /** fetch for downloading ACP adapters; stubbed in tests. */
@@ -637,6 +643,15 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
 
   // --- external agent (MCP) tokens: managed from the app only
   const connectionFile = join(config.dataDir, 'mcp-connection.json')
+  /** The scope in a token request: every document, or folders the user owns. A string is the error. */
+  const agentScope = async (userId: string, body: { folders?: unknown; canEdit?: unknown }): Promise<{ folders: string[] | null; canEdit: boolean } | string> => {
+    const canEdit = body.canEdit !== false
+    if (body.folders === null || body.folders === undefined) return { folders: null, canEdit }
+    if (!Array.isArray(body.folders) || !body.folders.every((f) => typeof f === 'string')) return '文件夹格式不正确'
+    const own = new Set((await store.listFolders(userId)).map((f) => f.id))
+    const folders = [...new Set(body.folders as string[])].filter((f) => own.has(f))
+    return folders.length ? { folders, canEdit } : '请至少选择一个文件夹'
+  }
   api.get('/agent-tokens', async (c) => {
     if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
     return c.json({
@@ -649,14 +664,45 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const body = await c.req.json<{ name?: unknown; folders?: unknown; canEdit?: unknown }>().catch(() => null)
     if (!body || typeof body !== 'object') return c.json({ error: 'bad request' }, 400)
     if (typeof body.name !== 'string' || !body.name.trim()) return c.json({ error: '请填写名称' }, 400)
-    let folders: string[] | null = null
-    if (body.folders !== null && body.folders !== undefined) {
-      if (!Array.isArray(body.folders) || !body.folders.every((f) => typeof f === 'string')) return c.json({ error: '文件夹格式不正确' }, 400)
-      const own = new Set((await store.listFolders(c.get('user').id)).map((f) => f.id))
-      folders = [...new Set(body.folders as string[])].filter((f) => own.has(f))
-      if (!folders.length) return c.json({ error: '请至少选择一个文件夹' }, 400)
+    const scope = await agentScope(c.get('user').id, body)
+    if (typeof scope === 'string') return c.json({ error: scope }, 400)
+    return c.json(await store.createAgentToken(c.get('user').id, { name: body.name, ...scope }))
+  })
+  // One click: a token, the skill, and the MCP registration in the agent's own config.
+  api.post('/agent-connect', async (c) => {
+    if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
+    if (!config.mcpCommand) return c.json({ error: '只有桌面应用能连接外部 Agent' }, 501)
+    const body = await c.req.json<{ target?: unknown; folders?: unknown; canEdit?: unknown }>().catch(() => null)
+    if (!body || (body.target !== 'claude' && body.target !== 'codex')) return c.json({ error: '不支持这个 Agent' }, 400)
+    const target = body.target as ConnectTarget
+    const scope = await agentScope(c.get('user').id, body)
+    if (typeof scope === 'string') return c.json({ error: scope }, 400)
+    const home = config.homeDir ?? homedir()
+    const created = await store.createAgentToken(c.get('user').id, { name: TARGET_LABEL[target], ...scope })
+    const launch = bridgeLaunch({ ...config.mcpCommand, connectionFile }, created.token, TARGET_LABEL[target])
+    let skill: string | null = null
+    if (config.skillDir) {
+      try {
+        skill = skillDest(target, home)
+        if (!installSkill(config.skillDir, skill)) skill = null
+      } catch (err) {
+        console.error('installing the agent skill failed', err)
+        skill = null
+      }
     }
-    return c.json(await store.createAgentToken(c.get('user').id, { name: body.name, folders, canEdit: body.canEdit !== false }))
+    if (target === 'claude') {
+      const added = await addToClaude(launch)
+      if (added.ok) return c.json({ id: created.id, skill, mcp: 'claude' })
+      // Claude Code's CLI is missing or failed: the user runs the command themselves.
+      return c.json({ id: created.id, skill, mcp: null, manual: { kind: 'command', args: ['claude', ...claudeAddArgs(launch)] }, reason: added.output.slice(0, 300) })
+    }
+    const file = codexConfigFile(home)
+    try {
+      writeCodexConfig(file, launch)
+      return c.json({ id: created.id, skill, mcp: file })
+    } catch (err) {
+      return c.json({ id: created.id, skill, mcp: null, manual: { kind: 'toml', text: codexBlock(launch) }, reason: err instanceof Error ? err.message : String(err) })
+    }
   })
   api.delete('/agent-tokens/:id', async (c) => {
     if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)

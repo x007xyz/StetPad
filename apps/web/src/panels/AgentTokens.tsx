@@ -3,7 +3,7 @@ import { api, fmtTime, post } from '../api'
 import { Button } from '../components/ui/button'
 import { confirmAction } from '../components/confirm'
 import { Select } from '../components/ui/select'
-import { type Bridge, claudeCommand, codexToml, type ConnectTarget, mcpJson, TARGET_AUTHOR } from '../mcpConfig'
+import { type Bridge, claudeCommand, codexToml, type ConnectTarget, mcpJson, shellQuote, TARGET_AUTHOR } from '../mcpConfig'
 
 interface AgentToken {
   id: string
@@ -14,6 +14,12 @@ interface AgentToken {
   last_used_at: number
 }
 interface Folder { id: string; name: string }
+interface ConnectResult {
+  skill: string | null
+  /** 'claude' when registered through its CLI, the config file path for Codex, or null when the user must add it. */
+  mcp: string | null
+  manual?: { kind: 'command'; args: string[] } | { kind: 'toml'; text: string }
+}
 
 const PASTE_HINT: Record<ConnectTarget, string> = {
   claude: '在终端里运行这条命令，然后重新打开 Claude Code。里面的令牌只显示这一次。',
@@ -31,6 +37,8 @@ export function AgentTokensSection() {
   const [picked, setPicked] = useState<string[]>([])
   const [canEdit, setCanEdit] = useState(true)
   const [created, setCreated] = useState<{ target: ConnectTarget; text: string } | null>(null)
+  const [connected, setConnected] = useState<{ target: ConnectTarget; done: string } | null>(null)
+  const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
 
@@ -63,6 +71,35 @@ export function AgentTokensSection() {
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : '生成失败')
+    }
+  }
+  const connect = async (): Promise<void> => {
+    setError('')
+    setCopied(false)
+    setCreated(null)
+    setConnected(null)
+    if (target === 'other') return
+    if (!allDocs && !picked.length) {
+      setError('请至少选择一个文件夹')
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await post<ConnectResult>('/agent-connect', { target, folders: allDocs ? null : picked, canEdit })
+      const label = TARGET_AUTHOR[target]
+      const skill = res.skill ? `，并装好了 Stetpad Skill` : ''
+      if (res.mcp) setConnected({ target, done: `已连接 ${label}${skill}。重新打开 ${label} 后生效。` })
+      else if (res.manual) {
+        const platform = window.aiw?.platform ?? 'darwin'
+        const text = res.manual.kind === 'command' ? res.manual.args.map((a) => shellQuote(a, platform)).join(' ') : res.manual.text
+        setConnected({ target, done: `没能自动写入 ${label} 的配置${skill}。请按下面的说明手动添加。` })
+        setCreated({ target, text })
+      }
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '连接失败')
+    } finally {
+      setBusy(false)
     }
   }
   const revoke = async (t: AgentToken): Promise<void> => {
@@ -136,11 +173,13 @@ export function AgentTokensSection() {
             <label className="inline"><input type="radio" checked={!canEdit} onChange={() => setCanEdit(false)} />只读</label>
           </fieldset>
           <div className="row wrap">
-            <Button onClick={() => void create()}>生成连接</Button>
+            {target !== 'other' && <Button variant="default" disabled={busy} onClick={() => void connect()}>一键连接</Button>}
+            <Button onClick={() => { setConnected(null); void create() }}>{target === 'other' ? '生成连接' : '只生成配置'}</Button>
             {error && <span className="error">{error}</span>}
           </div>
         </div>
       )}
+      {connected && <p className="small" style={{ marginTop: 8 }}>{connected.done}</p>}
       {created && (
         <div style={{ marginTop: 8 }}>
           <pre className="agent-snippet" translate="no">{created.text}</pre>

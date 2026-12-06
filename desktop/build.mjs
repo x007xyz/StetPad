@@ -18,6 +18,8 @@ buildSync({ entryPoints: [join(here, 'src/main.ts')], outfile: join(here, 'dist/
 // The MCP bridge that external agents start. It is run by Electron in Node mode.
 buildSync({ entryPoints: [join(root, 'packages/server/src/mcp.ts')], outfile: join(here, 'dist/mcp.mjs'), bundle: true, platform: 'node', target: 'node22', format: 'esm', logLevel: 'warning',
   external: ['bufferutil', 'utf-8-validate'], banner: { js: "import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);" } })
+// The skill that one-click connect installs into Claude Code and Codex.
+cpSync(join(root, 'skills/stetpad'), join(here, 'dist/skills/stetpad'), { recursive: true })
 buildSync({ entryPoints: [join(here, 'src/preload.ts')], outfile: join(here, 'dist/preload.cjs'), ...common })
 
 const web = join(root, 'apps/web/dist')

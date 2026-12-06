@@ -710,6 +710,9 @@ Object.assign(EXACT, {
   '在终端里运行这条命令，然后重新打开 Claude Code。里面的令牌只显示这一次。': 'Run this command in a terminal, then restart Claude Code. The token in it is shown only once.',
   '把这段加到 ~/.codex/config.toml 里，然后重新打开 Codex。里面的令牌只显示这一次。': 'Add this to ~/.codex/config.toml, then restart Codex. The token in it is shown only once.',
   '把这段加到 Agent 的 MCP 配置文件里。里面的令牌只显示这一次。': 'Add this to the agent’s MCP configuration file. The token in it is shown only once.',
+  '一键连接': 'Connect',
+  '只生成配置': 'Just show the config',
+  '连接失败': 'Couldn’t connect',
   '只支持 http 或 https 链接': 'Only http and https links are supported',
   '无法解析这个网址的域名': 'Couldn’t resolve the URL’s domain name',
   '网页返回了无效的跳转': 'The website returned an invalid redirect',
@@ -729,6 +732,8 @@ const PATTERNS: [RegExp, (...m: string[]) => string][] = [
   [/^(.+) 的主题$/, (_, t) => `Topic of ${t}`],
 
   [/^删除主题 (.+)$/, (_, t) => `Delete topic ${t}`],
+  [/^已连接 (.+?)(，并装好了 Stetpad Skill)?。重新打开 \1 后生效。$/, (_, a, skill) => `Connected ${a}${skill ? ' and installed the Stetpad skill' : ''}. Restart ${a} to use it.`],
+  [/^没能自动写入 (.+?) 的配置(，并装好了 Stetpad Skill)?。请按下面的说明手动添加。$/, (_, a, skill) => `Couldn’t update ${a}’s config automatically${skill ? ' (the Stetpad skill is installed)' : ''}. Add it by hand as shown below.`],
   [/^使用你安装的 (.+) (\S+)，适配器由 Stetpad 下载（(.+)）。首次使用前，请先在终端登录 (.+)。$/, (_, a, v, d, b) => `Uses your ${a} ${v}; Stetpad downloaded the adapter (${d}). Before the first use, sign in to ${b} in a terminal.`],
   [/^下载约 (\d+) MB 的适配器，它会使用你安装的 (.+) (\S+)。$/, (_, n, a, v) => `Downloads an adapter of about ${n} MB; it uses your ${a} ${v}.`],
   [/^你安装的 (.+) 版本是 (\S+)，需要 (\S+) 或更新。更新后重新打开设置。$/, (_, a, v, m) => `Your ${a} is version ${v === '未知' ? 'unknown' : v}; ${m} or newer is needed. Update it, then reopen Settings.`],

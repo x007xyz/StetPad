@@ -225,8 +225,8 @@ it('translates folder page empty, normal and error states without changing Chine
     "Instructions for the folder AI"
   ],
   [
-    "让 AI 处理整个文件夹…（Enter 发送）",
-    "Ask AI to work on the whole folder… (Enter to send)"
+    "让 AI 处理整个文件夹…（@ 引用文档或段落，Enter 发送）",
+    "Ask AI to work on the whole folder… (@ to reference a document or paragraph, Enter to send)"
   ],
   [
     "在单独页面中打开",

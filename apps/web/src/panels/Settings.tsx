@@ -134,6 +134,16 @@ export function Settings({ onClose }: { onClose: () => void }) {
     setClipperTokens(tokens)
   }
 
+  const downloading = known.some((k) => k.download?.installing)
+  useEffect(() => {
+    if (!downloading) return
+    const timer = setInterval(() => void loadModels('providers', ++modelsSequence.current), 1500)
+    return () => clearInterval(timer)
+  }, [downloading])
+  const installAgent = async (id: string): Promise<void> => {
+    await post(`/external-agents/${id}/install`, {}).catch(() => {})
+    await loadModels('providers', ++modelsSequence.current)
+  }
   const load = async (): Promise<void> => {
     const sequence = ++loadSequence.current
     const modelSeq = ++modelsSequence.current
@@ -308,7 +318,29 @@ export function Settings({ onClose }: { onClose: () => void }) {
                       <td><code>{a.command}</code></td>
                       <td>{a.builtin ? '内置' : '自定义'}</td>
                       <td>
-                        {a.installed === undefined ? '保存后检测' : a.installed ? '已安装' : '未安装'}
+                        {a.download?.installing ? '正在下载…' : a.installed === undefined ? '保存后检测' : a.installed ? '已安装' : '未安装'}
+                        {a.installed && a.download?.version && a.download.agent.ok && <div className="muted small">{`使用你安装的 ${a.label} ${a.download.agent.version}，适配器由 Stetpad 下载（${a.download.version}）。首次使用前，请先在终端登录 ${a.label}。`}</div>}
+                        {a.installed === false && a.download && !a.download.installing && (
+                          a.download.agent.ok ? (
+                            <div className="agent-install">
+                              <Button variant="default" size="sm" onClick={() => void installAgent(a.id)}>一键安装</Button>
+                              <span className="muted small">{`下载约 ${a.download.size} MB 的适配器，它会使用你安装的 ${a.label} ${a.download.agent.version}。`}</span>
+                              {a.download.error && <span className="error small">{a.download.error}</span>}
+                            </div>
+                          ) : (
+                            <div className="agent-install">
+                              <span className="muted small">{a.download.agent.found
+                                ? `你安装的 ${a.label} 版本是 ${a.download.agent.version ?? '未知'}，需要 ${a.download.agent.min} 或更新。更新后重新打开设置。`
+                                : `请先安装官方的 ${a.label}，在终端登录一次，然后重新打开设置。`}</span>
+                              {a.download.agent.hint && (
+                                <>
+                                  <code translate="no">{a.download.agent.hint}</code>
+                                  <Button variant="link" size="sm" onClick={() => { void navigator.clipboard.writeText(a.download!.agent.hint!); setCopiedInstall(a.id) }}>{copiedInstall === a.id ? '已复制' : '复制命令'}</Button>
+                                </>
+                              )}
+                            </div>
+                          )
+                        )}
                         {a.installed === false && a.install && (
                           <div className="agent-install">
                             <code translate="no">{a.install}</code>

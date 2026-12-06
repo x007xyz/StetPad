@@ -21,7 +21,7 @@ const agent = (over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-type Known = { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string }
+type Known = { id: string; label: string; command: string; args: string[]; installed: boolean; builtin: boolean; install?: string; download?: { agent: { min: string } } }
 type ModelsBody = { externalAgents: { id: string; label: string }[]; externalAgentsAll?: Known[] }
 
 describe('external agents', () => {
@@ -81,7 +81,9 @@ describe('external agents', () => {
     const body = await models()
     const all = body.externalAgentsAll!
     expect(all.find((a) => a.id === 'dsh')).toMatchObject({ builtin: true, command: 'dsh' })
-    expect(all.find((a) => a.id === 'claude')?.install).toBe('npm install -g @agentclientprotocol/claude-agent-acp')
+    expect(all.find((a) => a.id === 'pi')?.install).toBe('npm install -g @earendil-works/pi-coding-agent pi-acp')
+    // Claude Code's adapter is downloaded by Stetpad and drives the user's own claude.
+    expect(all.find((a) => a.id === 'claude')).toMatchObject({ download: { agent: { min: '2.1.328' } } })
     expect(all.find((a) => a.id === 'my-agent')?.install).toBeUndefined()
     expect(all.find((a) => a.id === 'my-agent')).toMatchObject({ label: 'My Agent', builtin: false, installed: true, args: [FAKE_AGENT] })
     expect(all.find((a) => a.id === 'ghost')).toMatchObject({ builtin: false, installed: false })

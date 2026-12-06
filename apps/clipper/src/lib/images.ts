@@ -1,5 +1,5 @@
 import { collectImageUrls, type Block } from '@stetpad/clip'
-import { uploadDocAsset } from './api'
+import { isUnauthorized, uploadLibraryAsset } from './api'
 import { fetchImageViaTab } from './inject'
 import type { ClipperProfile } from './types'
 
@@ -55,7 +55,7 @@ async function fetchDirectImage(url: string): Promise<{ bytes: Uint8Array; mime:
 
 export async function localizeBlockImages(
   blocks: Block[],
-  opts: { tabId?: number; docId: string; profile: ClipperProfile },
+  opts: { tabId?: number; profile: ClipperProfile },
 ): Promise<{ blocks: Block[]; uploadedImages: number; skippedImages: number }> {
   const urls = collectImageUrls(blocks)
   if (urls.length === 0) return { blocks, uploadedImages: 0, skippedImages: 0 }
@@ -81,10 +81,11 @@ export async function localizeBlockImages(
           skippedImages++
           continue
         }
-        const uploaded = await uploadDocAsset(opts.profile, opts.docId, payload.bytes, payload.mime, filenameFromUrl(imgUrl, idx))
+        const uploaded = await uploadLibraryAsset(opts.profile, payload.bytes, payload.mime, filenameFromUrl(imgUrl, idx))
         mapping.set(imgUrl, uploaded.url)
         uploadedImages++
-      } catch {
+      } catch (err) {
+        if (isUnauthorized(err)) throw err
         skippedImages++
       }
     }

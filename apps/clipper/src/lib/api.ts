@@ -1,14 +1,18 @@
 import type { Block } from '@stetpad/clip'
 import { saveProfile } from './storage'
-import type { ClipperProfile, DocItem, FolderItem, ModelItem } from './types'
+import type { ClipperProfile, LibraryClip, ModelItem, ProcessOptions, TopicItem } from './types'
 
 export const DESKTOP_PORTS = [27182, 27183, 27184, 27185, 27186]
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public body?: unknown) {
     super(message)
   }
 }
+
+/** The desktop app no longer accepts this extension's token (revoked, or the app's data was reset). */
+export const UNAUTHORIZED = '连接已失效，请重新连接 Stetpad'
+export const isUnauthorized = (err: unknown): boolean => err instanceof ApiError && err.status === 401
 
 export async function pingServer(baseUrl: string): Promise<{ service: string; mode: 'local' } | null> {
   try {
@@ -61,8 +65,9 @@ async function apiJson<T>(profile: ClipperProfile, path: string, init: RequestIn
   const isJson = ct.includes('json')
   const body = isJson ? await res.json() : await res.text()
   if (!res.ok) {
+    if (res.status === 401) throw new ApiError(401, UNAUTHORIZED, body)
     const msg = (isJson && (body as { error?: string }).error) || `请求失败（${res.status}）`
-    throw new ApiError(res.status, msg)
+    throw new ApiError(res.status, msg, body)
   }
   return body as T
 }
@@ -126,53 +131,36 @@ export async function exchangePair(
 export const getMe = (profile: ClipperProfile) =>
   apiJson<{ user: { id: string; email: string }; mode: 'local' }>(profile, '/api/me')
 
-export const listFolders = (profile: ClipperProfile) => apiJson<FolderItem[]>(profile, '/api/folders')
-
-export const listDocs = (profile: ClipperProfile) => apiJson<DocItem[]>(profile, '/api/docs')
-
 export const getModels = (profile: ClipperProfile) =>
   apiJson<{ models: ModelItem[]; default: string | null }>(profile, '/api/models')
 
-export const createClipDoc = (
-  profile: ClipperProfile,
-  payload: { title: string; blocks: Block[]; folderId?: string },
-) =>
-  apiJson<{ id: string; title: string; folder_id: string | null }>(profile, '/api/import/create', {
+export const listTopics = (profile: ClipperProfile) => apiJson<{ topics: TopicItem[] }>(profile, '/api/library/topics')
+
+export const lookupClip = (profile: ClipperProfile, url: string) =>
+  apiJson<{ clip: LibraryClip | null }>(profile, `/api/library/lookup?url=${encodeURIComponent(url)}`)
+
+export const saveClip = (profile: ClipperProfile, payload: Record<string, unknown>) =>
+  apiJson<{ clip: LibraryClip; replaced: string | null; omittedBlockCount: number }>(profile, '/api/library/clips', {
     method: 'POST',
     body: JSON.stringify(payload),
   })
 
-export const createEmptyDoc = (
-  profile: ClipperProfile,
-  payload: { title: string; folderId?: string },
-) =>
-  apiJson<{ id: string; title: string; folder_id?: string | null }>(profile, '/api/docs', {
+export const patchClip = (profile: ClipperProfile, id: string, payload: Record<string, unknown>) =>
+  apiJson<unknown>(profile, `/api/library/clips/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) })
+
+export const processClip = (profile: ClipperProfile, payload: ProcessOptions & { title: string; blocks: Block[] }) =>
+  apiJson<{ title: string; blocks: Block[]; summary?: string }>(profile, '/api/library/process', {
     method: 'POST',
-    body: JSON.stringify({ ...payload, empty: true }),
+    body: JSON.stringify(payload),
   })
 
-export const appendClipDoc = (
+export async function uploadLibraryAsset(
   profile: ClipperProfile,
-  docId: string,
-  payload: { blocks: Block[]; asSuggestion: boolean; author: string; reason: string },
-) =>
-  apiJson<{ ok: true; docId: string; changeId: string | null; blockCount: number }>(
-    profile,
-    `/api/docs/${encodeURIComponent(docId)}/clip`,
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    },
-  )
-
-export async function uploadDocAsset(
-  profile: ClipperProfile,
-  docId: string,
   bytes: Uint8Array,
   mime: string,
   name: string,
 ): Promise<{ url: string; id: string }> {
-  const res = await fetch(`${profile.baseUrl}/api/docs/${encodeURIComponent(docId)}/assets`, {
+  const res = await fetch(`${profile.baseUrl}/api/library/assets`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${profile.token}`,
@@ -181,27 +169,8 @@ export async function uploadDocAsset(
     },
     body: bytes as unknown as BodyInit,
   })
-  const body = (await res.json()) as { url?: string; id?: string; error?: string }
+  const body = (await res.json().catch(() => ({}))) as { url?: string; id?: string; error?: string }
+  if (res.status === 401) throw new ApiError(401, UNAUTHORIZED)
   if (!res.ok || !body.url || !body.id) throw new ApiError(res.status, body.error ?? '上传图片失败')
   return { url: body.url, id: body.id }
 }
-
-export const startDocAiRun = (
-  profile: ClipperProfile,
-  docId: string,
-  payload: { instruction: string; modelId?: string; context: unknown[] },
-) =>
-  apiJson<{ runId: string; chatId: string }>(profile, `/api/docs/${encodeURIComponent(docId)}/runs`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-
-export const startFolderAiRun = (
-  profile: ClipperProfile,
-  folderId: string,
-  payload: { instruction: string; modelId?: string; context: unknown[] },
-) =>
-  apiJson<{ runId: string }>(profile, `/api/folders/${encodeURIComponent(folderId)}/runs`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })

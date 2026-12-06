@@ -8,6 +8,9 @@ import { SearchDialog } from './SearchDialog'
 import { deferred } from './lib/deferred.test-utils'
 
 vi.mock('./App', () => ({ go: vi.fn() }))
+/** Library clip lookups always find nothing; other requests go to `fn`. */
+const stubFetch = (fn: (...args: unknown[]) => unknown) =>
+  vi.stubGlobal('fetch', vi.fn((url: unknown, ...rest: unknown[]) => String(url).startsWith('/api/library/') ? Promise.resolve(Response.json({ clips: [] })) : fn(url, ...rest)))
 
 let root: Root
 
@@ -40,7 +43,7 @@ it.each([
   ['composition', { isComposing: true }],
   ['legacy composition', { keyCode: 229 }],
 ])('ignores result keys during %s but opens with plain Enter', async (_, composition) => {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ results: [
+  stubFetch(vi.fn(async () => Response.json({ results: [
     hit('orchid-0', 'Orchid First'),
     hit('orchid-1', 'Orchid Second'),
   ] })))
@@ -66,7 +69,7 @@ it.each([
 
 it.each(['Catalpa', ''])('does not select previous results while the query is %j', async (query) => {
   const next = deferred<Response>()
-  vi.stubGlobal('fetch', vi.fn()
+  stubFetch(vi.fn()
     .mockResolvedValueOnce(Response.json({ results: [hit('chestnut', 'Chestnut')] }))
     .mockReturnValueOnce(next.promise))
   const onClose = vi.fn()
@@ -95,7 +98,7 @@ it.each(['Catalpa', ''])('does not select previous results while the query is %j
 
 it.each(['empty', 'error'])('does not restore previous results after an %s response', async (outcome) => {
   const next = deferred<Response>()
-  vi.stubGlobal('fetch', vi.fn()
+  stubFetch(vi.fn()
     .mockResolvedValueOnce(Response.json({ results: [hit('chestnut', 'Chestnut')] }))
     .mockReturnValueOnce(next.promise))
   const onClose = vi.fn()
@@ -116,7 +119,7 @@ it.each(['empty', 'error'])('does not restore previous results after an %s respo
 
 it('scrolls the selected result into view when arrow keys wrap or advance', async () => {
   const scrollIntoView = vi.fn()
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+  stubFetch(vi.fn(async () => Response.json({
     results: Array.from({ length: 30 }, (_, i) => hit(`orchid-${i}`, `Orchid ${i}`)),
   })))
   const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(scrollIntoView)
@@ -142,7 +145,7 @@ it('scrolls the selected result into view when arrow keys wrap or advance', asyn
 it('keeps cleared search results empty when an earlier request finishes', async () => {
   const { promise, resolve } = deferred<Response>()
   const fetchSearch = vi.fn(() => promise)
-  vi.stubGlobal('fetch', fetchSearch)
+  stubFetch(fetchSearch)
   const onClose = vi.fn()
   await act(async () => root.render(<SearchDialog onClose={onClose} />))
   const input = document.querySelector<HTMLInputElement>('[role="combobox"]')!

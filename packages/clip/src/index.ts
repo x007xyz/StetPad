@@ -167,6 +167,12 @@ const BLOCK_TAGS = new Set([
   'BR',
 ])
 
+/** Elements that flow inside a line of text. */
+const INLINE_TAGS = new Set([
+  'A', 'SPAN', 'B', 'STRONG', 'EM', 'I', 'U', 'S', 'DEL', 'INS', 'STRIKE', 'CODE', 'MARK', 'SUB', 'SUP', 'SMALL',
+  'ABBR', 'CITE', 'Q', 'TIME', 'KBD', 'VAR', 'DFN', 'BDI', 'BDO', 'LABEL', 'FONT', 'MATH',
+])
+
 const collapse = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim()
 /** Collapses TeX onto one line, dropping `%` comments that would otherwise swallow the rest of it. */
 const collapseTex = (s: string): string => collapse(s.replace(/(^|[^\\])%[^\n]*/g, '$1'))
@@ -583,12 +589,31 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
     return rows.map((row) => Array.from({ length: widest }, (_, column) => row[column] ?? ''))
   }
 
+  // Text and inline elements that sit next to each other (a selection's fragment, `<div>text <a>link</a>.</div>`)
+  // form one paragraph, so a link inside a sentence does not split it.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let run: any[] = []
+  const flushRun = (): void => {
+    const nodes = run
+    run = []
+    if (!nodes.some((n) => n.nodeType === 1 || String(n.textContent).trim())) return
+    for (const n of nodes) {
+      if (n.nodeType !== 1) continue
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      for (const img of [...n.querySelectorAll('img')] as any[]) {
+        if (isHiddenElement(img)) continue
+        const b = imageBlock(img, collapse(img.getAttribute('title')), undefined, baseUrl)
+        if (b) out.push(b)
+      }
+    }
+    push('paragraph', {}, { childNodes: nodes })
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const walk = (el: any): void => {
     for (const node of el.childNodes ?? []) {
       if (node.nodeType === 3) {
-        const s = String(node.textContent).trim()
-        if (s) out.push(para(s))
+        run.push(node)
         continue
       }
       if (node.nodeType !== 1) continue
@@ -597,9 +622,19 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
 
       const math = extractMathTex(node)
       if (math?.display) {
+        flushRun()
         out.push({ type: 'codeBlock', attrs: { language: 'math' }, delta: [{ insert: math.tex }] })
         continue
       }
+      if (tag === 'BR') {
+        flushRun()
+        continue
+      }
+      if (INLINE_TAGS.has(tag) && !hasBlockChild(node) && !node.querySelector?.('video,iframe')) {
+        run.push(node)
+        continue
+      }
+      flushRun()
 
       if (tag === 'VIDEO' || tag === 'IFRAME') {
         const b = mediaBlock(node, '', baseUrl)
@@ -653,6 +688,7 @@ export function domToBlocks(root: any, opts: { baseUrl?: string; markdown?: bool
         walk(node)
       }
     }
+    flushRun()
   }
 
   walk(root)

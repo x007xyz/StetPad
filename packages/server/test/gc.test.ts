@@ -77,7 +77,7 @@ describe('asset garbage collection', () => {
     const a = await upload(h, doc1, pngWith('a'))
     const b = await upload(h, doc1, pngWith('b'))
     // Only A is referenced: the block is added to the document through an import.
-    await api(h, `/docs/${doc1}/clip`, { method: 'POST', json: { asSuggestion: false, blocks: [imageBlock(a.url)] } })
+    await h.server.appendBlocks(doc1, [imageBlock(a.url)])
     await sleep(5)
 
     const file = (id: string) => join(h.dir, 'assets', id)
@@ -106,7 +106,7 @@ describe('asset garbage collection', () => {
     const v0 = await (await api(h, `/docs/${doc}/versions`, { method: 'POST', json: { label: 'empty' } })).json()
     expect(v0.id).toBeTruthy()
     const img = await upload(h, doc, pngWith('versioned'))
-    await api(h, `/docs/${doc}/clip`, { method: 'POST', json: { asSuggestion: false, blocks: [imageBlock(img.url)] } })
+    await h.server.appendBlocks(doc, [imageBlock(img.url)])
     await api(h, `/docs/${doc}/versions`, { method: 'POST', json: { label: 'with picture' } })
     // Restoring version 0 takes the picture out of the current text (the restore keeps a snapshot of it too).
     expect((await api(h, `/versions/${v0.id}/restore`, { method: 'POST' })).status).toBe(200)
@@ -124,7 +124,7 @@ describe('asset garbage collection', () => {
     const img = await upload(h, doc1, pngWith('shared'))
     const doc2 = await newDoc(h, [imageBlock(img.url)])
     // doc1 keeps its own copy of the link; doc2 refers to the same file.
-    await api(h, `/docs/${doc1}/clip`, { method: 'POST', json: { asSuggestion: false, blocks: [imageBlock(img.url)] } })
+    await h.server.appendBlocks(doc1, [imageBlock(img.url)])
 
     expect((await api(h, `/docs/${doc1}`, { method: 'DELETE' })).status).toBe(200)
     expect((await api(h, `/docs/${doc1}/purge`, { method: 'DELETE' })).status).toBe(200)
@@ -144,7 +144,7 @@ describe('asset garbage collection', () => {
   it('purging a document removes its older unshared files at once', async () => {
     const doc = await newDoc(h)
     const img = await upload(h, doc, pngWith('old-unshared'))
-    await api(h, `/docs/${doc}/clip`, { method: 'POST', json: { asSuggestion: false, blocks: [imageBlock(img.url)] } })
+    await h.server.appendBlocks(doc, [imageBlock(img.url)])
     await age(h, img.id, 60 * 60 * 1000)
     expect((await api(h, `/docs/${doc}`, { method: 'DELETE' })).status).toBe(200)
     expect((await api(h, `/docs/${doc}/purge`, { method: 'DELETE' })).status).toBe(200)

@@ -34,7 +34,7 @@ it.each(['http', 'network', 'success'])('handles document creation (%s)', async 
     await act(async () => {
       await expect(createDoc()).resolves.toBeUndefined()
     })
-    expect(fetchMock).toHaveBeenCalledWith('/api/docs', expect.objectContaining({ method: 'POST' }))
+    expect(fetchMock).toHaveBeenCalledWith('/api/docs', expect.objectContaining({ method: 'POST', body: JSON.stringify({ title: 'Untitled document' }) }))
     if (result === 'success') {
       expect(go).toHaveBeenCalledWith({ page: 'doc', id: 'new-doc' })
       expect(container.querySelector('[role="alert"]')).toBeNull()
@@ -266,7 +266,8 @@ it.each([
         await act(async () => [...buttons].find((button) => button.textContent === '删除')!.click())
       }
       expect(fetchMock).toHaveBeenCalledWith(path, expect.objectContaining(
-        method === 'PUT' ? { method, body: JSON.stringify({ folderId: null }) } : { method },
+        method === 'PUT' ? { method, body: JSON.stringify({ folderId: null }) }
+          : method === 'POST' ? { method, body: JSON.stringify({ name: 'New folder' }) } : { method },
       ))
       const alert = container.querySelector('[role="alert"]')
       if (message !== null) {

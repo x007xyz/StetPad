@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { startServer, type RunningServer } from '../../packages/server/src/index'
+import { fixShellPath } from '../../packages/server/src/shell-path'
 
 /**
  * Desktop shell. The whole server runs inside this process as the local single-user server:
@@ -342,6 +343,8 @@ if (!app.requestSingleInstanceLock() && !SMOKE) {
           console.error('copying data from the AI Writer directory failed', err)
         }
       }
+      // External agents are found on PATH; a Finder or Dock launch only has launchd's.
+      if (!SMOKE) await fixShellPath()
       server = await startServer({
         dataDir: join(app.getPath('userData'), SMOKE ? 'smoke-data' : 'data'),
         port: SMOKE ? 0 : await pickPort(CLIPPER_PORTS),
@@ -352,6 +355,7 @@ if (!app.requestSingleInstanceLock() && !SMOKE) {
         onPairRequest: ({ deviceName }) => confirmClipperPair(deviceName),
         // External agents start this bridge themselves; Electron runs it as plain Node.
         mcpCommand: { command: process.execPath, args: [join(__dirname, 'mcp.mjs')], env: { ELECTRON_RUN_AS_NODE: '1' } },
+        nodeCommand: { command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
       })
       if (SMOKE) {
         const ok = await smoke(server)

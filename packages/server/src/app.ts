@@ -277,7 +277,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       }
     },
   )
-  const external = new ExternalAgents(collab)
+  const external = new ExternalAgents(collab, join(config.dataDir, 'agent-workspace'))
 
   const app = new Hono<Env>()
   let port = config.port

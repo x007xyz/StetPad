@@ -69,6 +69,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const [agents, setAgents] = useState<AgentRow[]>([])
   const [agentDraft, setAgentDraft] = useState(blankAgentDraft)
   const [agentError, setAgentError] = useState('')
+  const [copiedInstall, setCopiedInstall] = useState('')
   const [clipperTokens, setClipperTokens] = useState<ClipperToken[]>([])
   const [connectCode, setConnectCode] = useState('')
   const [copiedCode, setCopiedCode] = useState(false)
@@ -296,6 +297,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           <>
             <h3 className="sect">外部 Agent</h3>
             <p className="muted small">外部 Agent 是你电脑上已安装的编程助手。它们使用自己的模型、密钥和计费，对文档的修改会作为建议等你确认。命令会直接在这台电脑上运行（不经过 shell），请只添加你信任的程序。</p>
+            <p className="muted small">在终端里运行安装命令，并先在终端里登录一次该 Agent，然后重新打开设置。</p>
             {agentRows.length > 0 && (
               <table className="usage">
                 <thead><tr><th>名称</th><th>命令</th><th>来源</th><th>状态</th><th></th></tr></thead>
@@ -305,7 +307,15 @@ export function Settings({ onClose }: { onClose: () => void }) {
                       <td translate={a.builtin ? undefined : 'no'}>{a.label}</td>
                       <td><code>{a.command}</code></td>
                       <td>{a.builtin ? '内置' : '自定义'}</td>
-                      <td>{a.installed === undefined ? '保存后检测' : a.installed ? '已安装' : '未安装'}</td>
+                      <td>
+                        {a.installed === undefined ? '保存后检测' : a.installed ? '已安装' : '未安装'}
+                        {a.installed === false && a.install && (
+                          <div className="agent-install">
+                            <code translate="no">{a.install}</code>
+                            <Button variant="link" size="sm" onClick={() => { void navigator.clipboard.writeText(a.install!); setCopiedInstall(a.id) }}>{copiedInstall === a.id ? '已复制' : '复制安装命令'}</Button>
+                          </div>
+                        )}
+                      </td>
                       <td>{!a.builtin && <Button variant="link" size="sm" onClick={() => removeAgent(a.id)}>删除</Button>}</td>
                     </tr>
                   ))}

@@ -70,6 +70,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const [agents, setAgents] = useState<AgentRow[]>([])
   const [agentDraft, setAgentDraft] = useState(blankAgentDraft)
   const [agentError, setAgentError] = useState('')
+  const [copiedInstall, setCopiedInstall] = useState('')
   const [clipperTokens, setClipperTokens] = useState<ClipperToken[]>([])
   const [connectCode, setConnectCode] = useState('')
   const [copiedCode, setCopiedCode] = useState(false)
@@ -134,6 +135,16 @@ export function Settings({ onClose }: { onClose: () => void }) {
     setClipperTokens(tokens)
   }
 
+  const downloading = known.some((k) => k.download?.installing)
+  useEffect(() => {
+    if (!downloading) return
+    const timer = setInterval(() => void loadModels('providers', ++modelsSequence.current), 1500)
+    return () => clearInterval(timer)
+  }, [downloading])
+  const installAgent = async (id: string): Promise<void> => {
+    await post(`/external-agents/${id}/install`, {}).catch(() => {})
+    await loadModels('providers', ++modelsSequence.current)
+  }
   const load = async (): Promise<void> => {
     const sequence = ++loadSequence.current
     const modelSeq = ++modelsSequence.current
@@ -297,6 +308,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           <>
             <h3 className="sect">外部 Agent</h3>
             <p className="muted small">外部 Agent 是你电脑上已安装的编程助手。它们使用自己的模型、密钥和计费，对文档的修改会作为建议等你确认。命令会直接在这台电脑上运行（不经过 shell），请只添加你信任的程序。</p>
+            <p className="muted small">在终端里运行安装命令，并先在终端里登录一次该 Agent，然后重新打开设置。</p>
             {agentRows.length > 0 && (
               <table className="usage">
                 <thead><tr><th>名称</th><th>命令</th><th>来源</th><th>状态</th><th></th></tr></thead>
@@ -306,7 +318,37 @@ export function Settings({ onClose }: { onClose: () => void }) {
                       <td translate={a.builtin ? undefined : 'no'}>{a.label}</td>
                       <td><code>{a.command}</code></td>
                       <td>{a.builtin ? '内置' : '自定义'}</td>
-                      <td>{a.installed === undefined ? '保存后检测' : a.installed ? '已安装' : '未安装'}</td>
+                      <td>
+                        {a.download?.installing ? '正在下载…' : a.installed === undefined ? '保存后检测' : a.installed ? '已安装' : '未安装'}
+                        {a.installed && a.download?.version && a.download.agent.ok && <div className="muted small">{`使用你安装的 ${a.label} ${a.download.agent.version}，适配器由 Stetpad 下载（${a.download.version}）。首次使用前，请先在终端登录 ${a.label}。`}</div>}
+                        {a.installed === false && a.download && !a.download.installing && (
+                          a.download.agent.ok ? (
+                            <div className="agent-install">
+                              <Button variant="default" size="sm" onClick={() => void installAgent(a.id)}>一键安装</Button>
+                              <span className="muted small">{`下载约 ${a.download.size} MB 的适配器，它会使用你安装的 ${a.label} ${a.download.agent.version}。`}</span>
+                              {a.download.error && <span className="error small">{a.download.error}</span>}
+                            </div>
+                          ) : (
+                            <div className="agent-install">
+                              <span className="muted small">{a.download.agent.found
+                                ? `你安装的 ${a.label} 版本是 ${a.download.agent.version ?? '未知'}，需要 ${a.download.agent.min} 或更新。更新后重新打开设置。`
+                                : `请先安装官方的 ${a.label}，在终端登录一次，然后重新打开设置。`}</span>
+                              {a.download.agent.hint && (
+                                <>
+                                  <code translate="no">{a.download.agent.hint}</code>
+                                  <Button variant="link" size="sm" onClick={() => { void navigator.clipboard.writeText(a.download!.agent.hint!); setCopiedInstall(a.id) }}>{copiedInstall === a.id ? '已复制' : '复制命令'}</Button>
+                                </>
+                              )}
+                            </div>
+                          )
+                        )}
+                        {a.installed === false && a.install && (
+                          <div className="agent-install">
+                            <code translate="no">{a.install}</code>
+                            <Button variant="link" size="sm" onClick={() => { void navigator.clipboard.writeText(a.install!); setCopiedInstall(a.id) }}>{copiedInstall === a.id ? '已复制' : '复制安装命令'}</Button>
+                          </div>
+                        )}
+                      </td>
                       <td>{!a.builtin && <Button variant="link" size="sm" onClick={() => removeAgent(a.id)}>删除</Button>}</td>
                     </tr>
                   ))}

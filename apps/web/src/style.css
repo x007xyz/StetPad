@@ -71,6 +71,8 @@ button { cursor: pointer; }
 .pv-tag { font-size: 11px; color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-right: 8px; }
 .usage { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
 .usage td, .usage th { border-top: 1px solid var(--border); padding: 4px 6px; text-align: left; }
+.agent-install { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.agent-install code { font-size: 12px; }
 .question { background: var(--callout); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
 
 /* Document column: narrow and centered, like Notion. */

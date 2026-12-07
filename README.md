@@ -182,6 +182,8 @@ pnpm --dir apps/clipper build
 - **Firefox**：在 `about:debugging#/runtime/this-firefox` 临时载入 `apps/clipper/.output/firefox-mv3/manifest.json`。
 - **Safari (macOS)**：运行 `pnpm --dir apps/clipper xcode:safari` 生成 `apps/clipper/.output/safari-xcode/Stetpad Clipper` Xcode 工程并运行。
 
+在插件的「自动剪藏」里打开 X 后，在 x.com 上点收藏按钮，这条帖子会按原文存进资料库（按网址去重，放进上次选的主题）。打开时插件才会请求 x.com 的访问权限。
+
 ## 测试
 
 ```bash

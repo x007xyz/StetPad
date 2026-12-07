@@ -1,11 +1,14 @@
 import { collectImageUrls } from '@stetpad/clip'
 import { browser } from 'wxt/browser'
 import { ApiError, exchangePair, isUnauthorized, patchClip, processClip, resolveProfile, saveClip } from '../src/lib/api'
+import { syncAutoClipScripts } from '../src/lib/auto-clip'
 import { clipOverflowNotice } from '../src/lib/i18n'
 import { localizeBlockImages } from '../src/lib/images'
 import { extractActiveTab } from '../src/lib/inject'
 import { getPendingPair, getPrefs, getProfiles, removeProfile, savePrefs, saveProfile, setPendingPair } from '../src/lib/storage'
-import type { ClipperProfile, ClipSource, LibraryClip, PreparedClip, ProcessOptions, SaveClipRequest, SaveClipResult } from '../src/lib/types'
+import type {
+  AutoClipPost, AutoClipResult, ClipperProfile, ClipSource, LibraryClip, PreparedClip, ProcessOptions, SaveClipRequest, SaveClipResult,
+} from '../src/lib/types'
 
 const MENU_SELECTION = 'stetpad-clip-selection'
 const MENU_PAGE = 'stetpad-clip-page'
@@ -94,6 +97,35 @@ async function storeClip(req: SaveClipRequest): Promise<SaveClipResult> {
   }
 }
 
+/** Saves with the last-used topic; if that topic was deleted, saves without one and forgets it. */
+async function storeInLastTopic(save: SaveClipRequest): Promise<SaveClipResult> {
+  return storeClip(save).catch(async (err) => {
+    if (!(err instanceof ApiError && err.status === 404 && save.topicId)) throw err
+    await savePrefs({ topicId: '' })
+    return storeClip({ ...save, topicId: undefined })
+  })
+}
+
+/** A post the user just saved on a platform (e.g. bookmarked on X): its original text goes into the library. */
+async function autoClip(platform: string, post: AutoClipPost, tabId: number | undefined): Promise<AutoClipResult> {
+  const prefs = await getPrefs()
+  if (!prefs.autoClip[platform]) return { status: 'disabled' }
+  if (!(await getProfiles()).local) return { status: 'unpaired' }
+  const source: ClipSource = {
+    tabId: tabId ?? -1, title: post.title, url: post.url, author: post.author, siteName: post.siteName,
+    publishedAt: post.publishedAt, blocks: post.blocks, localizeImages: prefs.localizeImages && tabId !== undefined,
+  }
+  const prepared = await prepareClip(source, { body: 'original', summary: false })
+  const result = await storeInLastTopic({ source, prepared, topicId: prefs.topicId || undefined, type: 'post', note: '' })
+  if (!result.ok) return { status: 'duplicate' }
+  flashBadge('✓', '#2b8a3e')
+  return { status: 'saved', omittedBlockCount: result.omittedBlockCount }
+}
+
+async function syncAutoClip(): Promise<void> {
+  await syncAutoClipScripts((await getPrefs()).autoClip).catch((err) => console.error('auto-clip registration failed', err))
+}
+
 let pollingActive = false
 async function pollPendingPair(): Promise<void> {
   if (pollingActive) return
@@ -157,6 +189,10 @@ export default defineBackground(() => {
   browser.runtime.onInstalled.addListener(() => {
     registerContextMenus()
   })
+  void syncAutoClip()
+  // Site access can be granted or taken back outside the popup (browser settings).
+  browser.permissions?.onAdded?.addListener(() => void syncAutoClip())
+  browser.permissions?.onRemoved?.addListener(() => void syncAutoClip())
 
   if (browser.contextMenus) {
     browser.contextMenus.onClicked.addListener((info, tab) => {
@@ -182,13 +218,7 @@ export default defineBackground(() => {
           }
           // The menu saves the original page; AI processing and overwrites need the popup.
           const prepared = await prepareClip(source, { body: 'original', summary: false })
-          const save = { source, prepared, topicId: prefs.topicId || undefined, note: '' }
-          const result = await storeClip(save).catch(async (err) => {
-            // The last-used topic was deleted: save without a topic instead.
-            if (!(err instanceof ApiError && err.status === 404 && save.topicId)) throw err
-            await savePrefs({ topicId: '' })
-            return storeClip({ ...save, topicId: undefined })
-          })
+          const result = await storeInLastTopic({ source, prepared, topicId: prefs.topicId || undefined, note: '' })
           if (!result.ok) flashBadge('!', '#a15c00', `资料库里已有这个网页：${result.duplicate.title}。要覆盖请从插件弹窗剪藏。`)
           else if (result.omittedBlockCount) flashBadge('!', '#a15c00', clipOverflowNotice(result.omittedBlockCount))
           else flashBadge('✓', '#2b8a3e')
@@ -201,9 +231,16 @@ export default defineBackground(() => {
     })
   }
 
-  browser.runtime.onMessage.addListener((msg: unknown) => {
+  browser.runtime.onMessage.addListener((msg: unknown, sender?: { tab?: { id?: number } }) => {
     if (!msg || typeof msg !== 'object') return undefined
-    const m = msg as { type?: string; source?: ClipSource; options?: ProcessOptions; save?: SaveClipRequest }
+    const m = msg as {
+      type?: string; source?: ClipSource; options?: ProcessOptions; save?: SaveClipRequest; platform?: string; post?: AutoClipPost
+    }
+    if (m.type === 'stetpad:auto-clip' && m.platform && m.post) {
+      const { platform, post } = m
+      return reply(() => autoClip(platform, post, sender?.tab?.id))
+    }
+    if (m.type === 'stetpad:auto-clip-sync') return syncAutoClip().then(() => ({ ok: true }))
     if (m.type === 'stetpad:prepare' && m.source && m.options) {
       const { source, options } = m
       return reply(() => prepareClip(source, options))

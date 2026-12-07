@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'wxt'
+import { AUTO_CLIP_PLATFORMS } from './src/lib/platforms'
 
 export default defineConfig({
   manifestVersion: 3,
@@ -12,6 +13,8 @@ export default defineConfig({
     description: '剪藏网页正文与选区到 Stetpad，保留清洁排版、转存图片，并由 AI 生成待确认的修订建议。',
     permissions: ['activeTab', 'scripting', 'storage', 'contextMenus'],
     host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'],
+    // Asked for when the user turns on auto-clipping for a platform.
+    optional_host_permissions: AUTO_CLIP_PLATFORMS.flatMap((p) => p.origins),
     icons: {
       16: 'icon/16.png',
       32: 'icon/32.png',

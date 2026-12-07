@@ -13,6 +13,7 @@ import {
   requestLocalPair,
   resolveProfile,
 } from '../../src/lib/api'
+import { autoClipActive } from '../../src/lib/auto-clip'
 import { clipOverflowNotice } from '../../src/lib/i18n'
 import { extractActiveTab } from '../../src/lib/inject'
 import { detectBrowserName, generatePkcePair, parseConnectionCode, randomHex } from '../../src/lib/pkce'
@@ -25,6 +26,7 @@ import {
   saveProfile,
   setPendingPair,
 } from '../../src/lib/storage'
+import { AUTO_CLIP_PLATFORMS, type AutoClipPlatform } from '../../src/lib/platforms'
 import { CLIP_TYPES } from '../../src/lib/types'
 import type {
   BodyMode,
@@ -90,6 +92,7 @@ export function App() {
   const [lang, setLang] = useState('简体中文')
   const [wantSummary, setWantSummary] = useState(false)
   const [modelId, setModelId] = useState('')
+  const [autoClip, setAutoClip] = useState<Record<string, boolean>>({})
 
   const [duplicate, setDuplicate] = useState<LibraryClip | null>(null)
   const [prepared, setPrepared] = useState<PreparedClip | null>(null)
@@ -130,6 +133,8 @@ export function App() {
     setBodyMode(pfs.bodyMode)
     setLang(pfs.lang)
     setWantSummary(pfs.summary)
+    const active = await Promise.all(AUTO_CLIP_PLATFORMS.map(async (p) => [p.id, await autoClipActive(p, pfs.autoClip)] as const))
+    setAutoClip(Object.fromEntries(active))
 
     // Complete pending PKCE pairing if user already approved in another tab or desktop dialog.
     let updatedProfs = { ...profs }
@@ -268,6 +273,17 @@ export function App() {
     } finally {
       setConnBusy('')
     }
+  }
+
+  const toggleAutoClip = async (p: AutoClipPlatform, on: boolean) => {
+    // Asked for before any other await, while the click still counts as a user gesture.
+    const granted = on ? browser.permissions.request({ origins: p.origins }) : Promise.resolve(true)
+    const prefs = await getPrefs()
+    await savePrefs({ autoClip: { ...prefs.autoClip, [p.id]: on } })
+    const ok = await granted
+    if (!ok) await savePrefs({ autoClip: { ...prefs.autoClip, [p.id]: false } })
+    setAutoClip((cur) => ({ ...cur, [p.id]: on && ok }))
+    await browser.runtime.sendMessage({ type: 'stetpad:auto-clip-sync' }).catch(() => undefined)
   }
 
   const disconnect = async () => {
@@ -460,6 +476,19 @@ export function App() {
             </button>
           )}
         </section>
+
+        {profiles.local && (
+          <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
+            <div className="font-semibold">自动剪藏</div>
+            {AUTO_CLIP_PLATFORMS.map((p) => (
+              <label key={p.id} className="mt-2 flex cursor-pointer items-center gap-2 text-xs">
+                <input type="checkbox" checked={!!autoClip[p.id]} onChange={(e) => void toggleAutoClip(p, e.target.checked)} />
+                <span>在 {p.label} 上收藏帖子时，自动剪藏到资料库</span>
+              </label>
+            ))}
+            <p className="m-0 mt-1.5 text-[11px] text-[var(--muted)]">保存原文，放进上次选的主题。打开时会请求访问该网站的权限。</p>
+          </section>
+        )}
 
         {/* Manual fallback */}
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2">

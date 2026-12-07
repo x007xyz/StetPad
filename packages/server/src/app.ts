@@ -1309,7 +1309,9 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   agentApi.get('/library', async (c) => {
     const { user, scope } = c.get('agent')
     const docs = (await store.listDocs(user.id)).filter((d) => inScope(scope, d))
-    const folders = (await store.listFolders(user.id)).filter((f) => !scope.folders || scope.folders.includes(f.id))
+    const folders = (await store.listFolders(user.id)).filter(
+      (f) => (!scope.folders || scope.folders.includes(f.id)) && (!scope.docs || docs.some((d) => d.folder_id === f.id)),
+    )
     return c.json({
       canEdit: scope.canEdit,
       folders: folders.map((f) => ({ id: f.id, name: f.name })),
@@ -1321,7 +1323,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const q = (c.req.query('q') ?? '').trim()
     if (!q) return c.json({ results: [] })
     await backfillSearchText(store, user.id)
-    const hits = await store.searchDocs(user.id, q, 'doc', 30, scope.folders)
+    const hits = (await store.searchDocs(user.id, q, 'doc', scope.docs ? 1000 : 30, scope.folders)).filter((h) => !scope.docs || scope.docs.includes(h.id))
     return c.json({ results: hits.slice(0, 20).map((h) => ({ id: h.id, title: h.title, folderId: h.folder_id, snippet: h.snippet })) })
   })
   // The bridge's document tools run here, on the server's replica: edits can only be suggestions.

@@ -65,6 +65,10 @@ describe('X bookmark auto-clip', () => {
     expect(bookmarkedArticle(document.querySelector('[data-testid="like"]'))).toBeNull()
   })
 
+  it('tells a handle-like display name from the handle', () => {
+    expect(extractXPost(article(userName('@example', 'ada', '1')).article)!.author).toBe('@example @ada')
+  })
+
   it('titles a post without text after its author', () => {
     const { article: a } = article(userName('Ada', 'ada', '9') + '<div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/C?name=small"></div>')
     expect(extractXPost(a)!.title).toBe('Ada 的帖子')

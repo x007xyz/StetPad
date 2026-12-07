@@ -39,8 +39,9 @@ function authorOf(root: Element, skip: (el: Element) => boolean): { name: string
   const texts = Array.from(line.querySelectorAll('span'))
     .map((s) => (s.textContent ?? '').trim())
     .filter(Boolean)
-  const handle = texts.find((t) => /^@\w+$/.test(t)) ?? ''
-  const name = texts.find((t) => !t.startsWith('@') && t !== '·') ?? ''
+  // The handle follows the display name, which may itself look like a handle.
+  const handle = texts.findLast((t) => /^@\w+$/.test(t)) ?? ''
+  const name = texts.find((t) => t !== handle && t !== '·') ?? ''
   return { name, handle }
 }
 

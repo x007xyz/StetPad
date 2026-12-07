@@ -17,6 +17,7 @@ const TYPES: readonly ClipType[] = ['article', 'video', 'tool', 'post', 'paper',
 const NO_MODEL = '没有可用的模型，请先在设置里配置密钥'
 /** Longest stretch of Markdown sent to the model in one request when cleaning up or translating. */
 const CHUNK_CHARS = 6000
+const X_HOSTS = /^(www\.|mobile\.)?(x|twitter)\.com$/i
 const TRACKING_PARAMS = /^(utm_\w+|fbclid|gclid|mc_cid|mc_eid|spm|from|share_source|share_medium)$/i
 
 /** The address two clips of the same page share: no fragment, no tracking parameters, no trailing slash. */
@@ -28,6 +29,8 @@ export function canonicalUrl(raw: string): string | null {
     return null
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+  const post = X_HOSTS.test(u.hostname) && /^\/(\w+)\/status\/(\d+)/.exec(u.pathname)
+  if (post) return `https://x.com/${post[1]}/status/${post[2]}`
   u.hash = ''
   for (const key of [...u.searchParams.keys()]) if (TRACKING_PARAMS.test(key)) u.searchParams.delete(key)
   u.searchParams.sort()

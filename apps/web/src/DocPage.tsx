@@ -10,11 +10,10 @@ import { IndexeddbPersistence } from 'y-indexeddb'
 import * as Y from 'yjs'
 import { api, ApiError, collabUrl, download, getToken, notifyComment, post, printHtml, type DocMeta } from './api'
 import { go } from './App'
-import { ListChecks, ListTree, MessageSquare, MessageSquarePlus, Sparkles, AlignLeft, Columns2, ChevronDown, ChevronUp, Download, GripVertical, Ellipsis, FilePenLine, Bold as BoldIcon, Italic as ItalicIcon, Underline as UnderlineIcon, Strikethrough, Code as CodeIcon, Highlighter, Repeat2, Copy, ArrowUp, ArrowDown, Trash2, Type, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, Quote as QuoteIcon, StickyNote, SquareCode, PenLine, NotebookPen, Sigma } from 'lucide-react'
+import { MessageSquare, MessageSquarePlus, Sparkles, GripVertical, Repeat2, Copy, ArrowUp, ArrowDown, Trash2, Type, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, Quote as QuoteIcon, StickyNote, SquareCode, PenLine, } from 'lucide-react'
 import { Button } from './components/ui/button'
 import { confirmAction } from './components/confirm'
 import { Dialog, SheetContent } from './components/ui/dialog'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu'
 import { Tip, TooltipProvider } from './components/ui/tooltip'
 import { useBlockPreview } from './lib/useBlockPreview'
 import { useMedia } from './lib/useMedia'
@@ -22,9 +21,8 @@ import { clampPanelWidth, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH } from './lib/panelWi
 import { usePanelResize } from './lib/usePanelResize'
 import { useTimedFlag } from './lib/useTimedFlag'
 import { useBlockInserts } from './editor/useBlockInserts'
-import { isImeComposing } from './lib/keyboard'
 import { cn } from './lib/utils'
-import { SidebarToggle, useWorkspaceOptional } from './Shell'
+import { useWorkspaceOptional } from './Shell'
 import { addFootnote, FootnoteList, FootnotePopover, scrollToFootnote, type FootnoteOptions } from './editor/footnotes'
 import { moveBlock, SLASH_ITEMS } from './editor/schema'
 import { BlockMenu, type MenuAction, type MenuSection } from './editor/BlockMenu'
@@ -43,10 +41,13 @@ import { anchorBetween } from './editor/tracked'
 import { AiPanel, draftKey, makeLabel, useRuns, type ContextItem } from './panels/Ai'
 import { ChangesPanel } from './panels/Changes'
 import { CommentsPanel } from './panels/Comments'
-import { MentionInput } from './MentionInput'
 import { DiffView, rowChanged, type DiffRow } from './panels/DiffView'
 import { OutlineRail, readTocPinned, writeTocPinned } from './panels/Outline'
-import { VersionsMenu } from './panels/Versions'
+import { DocHeader } from './doc/DocHeader'
+import { LinkPrompt, UploadPill } from './doc/Prompts'
+import { SelectionBubble } from './doc/SelectionBubble'
+import { SlashMenu } from './doc/SlashMenu'
+import type { BubbleState, ExportFormat, ExportWhich, LinkPromptState, SlashState, SyncStatus, Tab, UploadKind, UploadProgress, View } from './doc/types'
 
 /** Where an upload from the slash menu or a paste goes: a top-level boundary, and whether an empty line before it is replaced. */
 type InsertAt = { pos: number; replaceEmpty?: boolean }
@@ -70,9 +71,6 @@ function blockRange(doc: PMNode, blockId: string): { from: number; to: number; n
 
 const COLORS = ['#d9480f', '#2b8a3e', '#1971c2', '#9c36b5', '#c2255c', '#087f5b']
 
-type View = 'inline' | 'side'
-type Tab = 'changes' | 'comments' | 'ai'
-interface Floating { x: number; y: number }
 
 const AI_ITEM: (typeof SLASH_ITEMS)[number] = { label: 'AI 续写', hint: '接着上文往下写', type: '__ai', keys: 'ai xuxie continue' }
 
@@ -83,7 +81,7 @@ export const docEditorExtensions = (opts: Omit<EditorExtensionOptions, 'placehol
 export function DocPage({ id }: { id: string }) {
   const [meta, setMeta] = useState<DocMeta | null>(null)
   const [missing, setMissing] = useState(false)
-  const [status, setStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting')
+  const [status, setStatus] = useState<SyncStatus>('connecting')
   const [remoteReady, setRemoteReady] = useState(false)
   const [localReady, setLocalReady] = useState(false)
   // A cached copy can open once HTTP confirms access; an uncached doc still waits for remote sync.
@@ -119,24 +117,23 @@ export function DocPage({ id }: { id: string }) {
   const attachAt = useRef<InsertAt | null>(null)
   const [linkOpen, setLinkOpen] = useState(false)
   // The paste prompt: a web address pasted alone into an empty line can become a link card.
-  const [linkPrompt, setLinkPrompt] = useState<{ blockId: string; url: string; x: number; y: number; busy: boolean; error: string } | null>(null)
+  const [linkPrompt, setLinkPrompt] = useState<LinkPromptState | null>(null)
   const offerLinkRef = useRef<(blockId: string, url: string) => void>(() => undefined)
   // Files waiting to upload (videos and attachments), one at a time, and the batch in progress.
-  type UploadKind = 'video' | 'file'
   const uploadQueue = useRef<{ file: File; pos: number; replaceEmpty: boolean; kind: UploadKind }[]>([])
   const uploadRun = useRef<{ ctrl: AbortController | null; index: number; total: number; lastBlockId: string | null } | null>(null)
-  const [upload, setUpload] = useState<{ name: string; fraction: number; index: number; total: number; kind: UploadKind } | null>(null)
+  const [upload, setUpload] = useState<UploadProgress | null>(null)
   const [embedOpen, setEmbedOpen] = useState(false)
   const [tick, setTick] = useState(0) // bumps when the document changes
   const [versionsKey, setVersionsKey] = useState(0)
-  const [bubble, setBubble] = useState<(Floating & { custom: boolean; commenting?: boolean; ai?: boolean; footnote?: boolean }) | null>(null)
+  const [bubble, setBubble] = useState<BubbleState | null>(null)
   const [fnNote, setFnNote] = useState('')
   const [fnPop, setFnPop] = useState<{ id: string; x: number; y: number; pinned: boolean; keyboardTrigger?: HTMLElement } | null>(null)
   const fnTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fnOpenRef = useRef<NonNullable<FootnoteOptions['onOpen']>>(() => {})
   const fnShortcutRef = useRef<() => void>(() => {})
   const fnLeaveRef = useRef<() => void>(() => {})
-  const [slash, setSlash] = useState<(Floating & { query: string; index: number; from: number; above: number }) | null>(null)
+  const [slash, setSlash] = useState<SlashState | null>(null)
   const workspace = useWorkspaceOptional()
   const narrow = useMedia('(max-width: 1023px)')
   const panelId = useId()
@@ -968,7 +965,7 @@ export function DocPage({ id }: { id: string }) {
     download(`${name}.stetpad`, await res.blob(), '')
   }
 
-  const doExport = async (format: 'md' | 'html' | 'package' | 'docx' | 'pdf', which: 'revised' | 'original'): Promise<void> => {
+  const doExport = async (format: ExportFormat, which: ExportWhich): Promise<void> => {
     try {
       if (format === 'package') return await exportPackage()
       const name = (meta?.title ?? 'document').replace(/[\\/:*?"<>|]/g, '_')
@@ -1030,7 +1027,6 @@ export function DocPage({ id }: { id: string }) {
   const closeIfNarrow = (): void => {
     if (narrow) setPanelOpen(false)
   }
-  const panelButtons: [Tab, string, typeof Sparkles, number | boolean][] = [['changes', '修订', ListChecks, changes.length], ['comments', '评论', MessageSquare, unresolved]]
 
   const panel = (
     <div className="panel flex min-h-0 flex-1 flex-col">
@@ -1040,110 +1036,32 @@ export function DocPage({ id }: { id: string }) {
     </div>
   )
 
-  const exportItems: [string, 'md' | 'html' | 'package' | 'docx' | 'pdf', 'revised' | 'original', boolean][] = [
-    [`Markdown${changes.length ? '（按修改稿）' : ''}`, 'md', 'revised', true],
-    ['Markdown（按原文）', 'md', 'original', changes.length > 0],
-    [`HTML${changes.length ? '（按修改稿）' : ''}`, 'html', 'revised', true],
-    ['HTML（按原文）', 'html', 'original', changes.length > 0],
-    [`Word${changes.length ? '（按修改稿）' : ''}`, 'docx', 'revised', true],
-    ['Word（按原文）', 'docx', 'original', changes.length > 0],
-    [`PDF（打印）${changes.length ? '（按修改稿）' : ''}`, 'pdf', 'revised', true],
-    ['文档包（含图片、视频和全部版本）', 'package', 'revised', true],
-  ]
-
   return (
     <TooltipProvider>
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-background px-3 py-1.5">
-        {/* Left: where am I */}
-        <SidebarToggle />
-        <input className="min-w-0 flex-1 basis-40 rounded-md border border-transparent bg-transparent px-2 py-1 text-sm font-semibold outline-none hover:bg-accent focus:border-ring focus:bg-background" aria-label="文档标题" defaultValue={meta?.title ?? ''} key={meta?.title} onBlur={(e) => rename(e.currentTarget)} onKeyDown={(e) => e.key === 'Enter' && !isImeComposing(e.nativeEvent) && e.currentTarget.blur()} />
-        <span className={`sync flex items-center gap-1.5 text-xs text-muted-foreground ${status}`}>
-          <span aria-hidden className={cn('size-1.5 rounded-full', status === 'connected' ? 'bg-emerald-500' : status === 'connecting' ? 'bg-amber-400' : 'bg-orange-500')} />
-          <span role="status" className="max-sm:sr-only">{status === 'connected' ? '已同步' : status === 'connecting' ? '连接中…' : '离线，修改已保存在本机'}</span>
-        </span>
-
-        {/* Edit tools */}
-        <span aria-hidden className="mx-0.5 h-4 w-px bg-border max-sm:hidden" />
-        <div role="group" aria-label="编辑工具" className="flex items-center gap-1.5 max-sm:order-last">
-          <div role="group" aria-label="视图" className="flex gap-0.5 rounded-lg bg-secondary p-0.5">
-            {([['inline', '行内修订', AlignLeft], ['side', '左右对比', Columns2]] as const).map(([v, label, Icon]) => (
-              <Tip key={v} text={label}>
-                <Button variant="ghost" size="icon" className={'size-7 ' + (view === v ? 'bg-background shadow-sm' : 'text-muted-foreground')} aria-label={label} aria-pressed={view === v} onClick={() => setView(v)}>
-                  <Icon />
-                </Button>
-              </Tip>
-            ))}
-          </div>
-          <Tip text={tracking ? '修订模式已开启：你的修改会记为修订，确认后才生效' : '修订模式已关闭：直接修改正文。点击开启后修改会留痕'}>
-            {/* span so the tip still shows when the button is disabled */}
-            <span className="inline-flex">
-              <Button
-                variant="ghost"
-                size="icon"
-                className={cn('size-7', tracking ? 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary' : 'text-muted-foreground')}
-                aria-label="修订模式"
-                aria-pressed={tracking}
-                onClick={() => setTracking((t) => !t)}
-              >
-                <FilePenLine />
-              </Button>
-            </span>
-          </Tip>
-          {changes.length > 0 && (
-            <span className="flex items-center">
-              <Tip text="上一处修订"><Button variant="ghost" size="icon" className="size-7" onClick={() => jump(-1)} aria-label="上一处修订"><ChevronUp /></Button></Tip>
-              <Tip text="下一处修订"><Button variant="ghost" size="icon" className="size-7" onClick={() => jump(1)} aria-label="下一处修订"><ChevronDown /></Button></Tip>
-            </span>
-          )}
-        </div>
-
-        {/* Document actions: wide screens get icon buttons, narrow ones a "更多" menu */}
-        <span aria-hidden className="mx-0.5 h-4 w-px bg-border max-sm:hidden" />
-        <div role="group" aria-label="文档操作" className="flex items-center gap-0.5">
-          <VersionsMenu docId={id} refreshKey={versionsKey} current={() => projectBlocks(ydoc, 'revised')} />
-          <DropdownMenu>
-            <Tip text="导出"><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="size-7 text-muted-foreground max-sm:hidden" aria-label="导出"><Download /></Button></DropdownMenuTrigger></Tip>
-            <DropdownMenuContent align="end">
-              {exportItems.filter(([, , , show]) => show).map(([label, f, which]) => (
-                <DropdownMenuItem key={label} onSelect={() => void doExport(f, which)}>{label}</DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="size-7 text-muted-foreground sm:hidden" aria-label="更多"><Ellipsis /></Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {exportItems.filter(([, , , show]) => show).map(([label, f, which]) => (
-                <DropdownMenuItem key={label} onSelect={() => void doExport(f, which)}>导出 {label}</DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
-        {/* Side panels */}
-        <span aria-hidden className="mx-0.5 h-4 w-px bg-border max-sm:hidden" />
-        <div role="group" aria-label="侧边面板" className="flex items-center gap-0.5">
-          {!narrow && (
-            <Tip text={tocPinned ? '目录：一直显示（点击改为悬停显示）' : '目录：悬停显示（点击改为一直显示）'}>
-              <Button variant="ghost" size="icon" className={'size-7 ' + (tocPinned ? 'bg-secondary' : 'text-muted-foreground')} aria-label="目录" aria-pressed={tocPinned} onClick={() => { writeTocPinned(!tocPinned); setTocPinned(!tocPinned) }}>
-                <ListTree />
-              </Button>
-            </Tip>
-          )}
-          {panelButtons.map(([t, label, Icon, badge]) => {
-            const active = panelOpen && tab === t
-            return (
-              <Tip key={t} text={active ? `收起${label}` : label}>
-                <Button variant="ghost" size="icon" className={'relative size-7 ' + (active ? 'bg-secondary' : 'text-muted-foreground')} aria-label={label} aria-pressed={active} onClick={() => (active ? setPanelOpen(false) : showTab(t))}>
-                  <Icon />
-                  {badge === true && <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-primary" />}
-                  {typeof badge === 'number' && badge > 0 && <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] leading-4 text-primary-foreground">{badge}</span>}
-                </Button>
-              </Tip>
-            )
-          })}
-        </div>
-      </header>
+      <DocHeader
+        docId={id}
+        ydoc={ydoc}
+        title={meta?.title}
+        onRename={(input) => void rename(input)}
+        status={status}
+        view={view}
+        onView={setView}
+        tracking={tracking}
+        onToggleTracking={() => setTracking((t) => !t)}
+        changeCount={changes.length}
+        onJump={jump}
+        versionsKey={versionsKey}
+        onExport={doExport}
+        narrow={narrow}
+        tocPinned={tocPinned}
+        onTocPinned={(p) => { writeTocPinned(p); setTocPinned(p) }}
+        panelOpen={panelOpen}
+        tab={tab}
+        unresolved={unresolved}
+        onClosePanel={() => setPanelOpen(false)}
+        onShowTab={showTab}
+      />
 
       <div ref={layoutRef} className="flex min-h-0 flex-1">
         <div ref={editorAreaRef} className="relative flex min-w-0 flex-1">
@@ -1277,57 +1195,21 @@ export function DocPage({ id }: { id: string }) {
       />
 
       {bubble && view !== 'side' && (
-        <div className="bubble" style={{ left: bubble.x, top: bubble.y }} onMouseDown={(e) => (e.target as HTMLElement).tagName !== 'INPUT' && e.preventDefault()}>
-          {bubble.commenting ? (
-            <form className="row" onSubmit={(e) => { e.preventDefault(); submitComment(custom) }}>
-              <MentionInput autoFocus value={custom} placeholder="写下评论，@ 可提及他人或 AI" aria-label="评论" onChange={setCustom} onKeyDown={(e) => e.key === 'Escape' && setBubble(null)} onBlur={() => !custom && setBubble(null)} />
-              <button className="primary" disabled={!custom.trim()}>评论</button>
-            </form>
-          ) : bubble.footnote ? (
-            <form className="row" onSubmit={(e) => { e.preventDefault(); submitFootnote(fnNote) }}>
-              <input autoFocus value={fnNote} placeholder="脚注内容" aria-label="脚注内容" onChange={(e) => setFnNote(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setBubble(null)} onBlur={() => !fnNote && setBubble(null)} />
-              <button className="primary" disabled={!fnNote.trim()}>添加脚注</button>
-            </form>
-          ) : bubble.custom ? (
-            <form className="row" onSubmit={(e) => { e.preventDefault(); if (custom.trim()) runAi(undefined, custom.trim(), custom.trim()) }}>
-              <input autoFocus value={custom} placeholder="告诉 AI 怎么改选中的内容" onChange={(e) => setCustom(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setBubble(null)} onBlur={() => !custom && setBubble(null)} />
-              <button className="primary" disabled={!custom.trim() || runs.running}>发送</button>
-            </form>
-          ) : (
-            <>
-              {([['bold', '加粗', '⌘B', BoldIcon], ['italic', '斜体', '⌘I', ItalicIcon], ['underline', '下划线', '⌘U', UnderlineIcon], ['strike', '删除线', '⌘⇧S', Strikethrough], ['code', '行内代码', '⌘E', CodeIcon], ['highlight', '高亮', '⌘⇧H', Highlighter]] as const).map(([mark, label, keys, Icon]) => (
-                <Tip key={mark} text={`${label} ${keys}`} side="top">
-                  <button className="ico" aria-label={label} aria-pressed={editorRef.current?.isActive(mark) ?? false} onClick={() => editorRef.current?.chain().focus().toggleMark(mark).run()}><Icon /></button>
-                </Tip>
-              ))}
-              <span className="sep" />
-              <Tip text="行内公式" side="top">
-                <button className="ico" aria-label="行内公式" aria-pressed={editorRef.current?.isActive('math') ?? false} onClick={() => editorRef.current?.chain().focus().toggleMark('math').run()}><Sigma /></button>
-              </Tip>
-              <Tip text="评论" side="top">
-                <button className="ico" aria-label="评论" onClick={() => setBubble({ ...bubble, commenting: true })}><MessageSquare /></button>
-              </Tip>
-              <Tip text="添加脚注 ⌘⌥F" side="top">
-                <button className="ico" aria-label="添加脚注" disabled={editorRef.current?.isActive('footnote') ?? false} onClick={() => { setFnNote(''); setBubble({ ...bubble, footnote: true }) }}><NotebookPen /></button>
-              </Tip>
-              <Tip text="加入 AI 对话" side="top">
-                <button className="ico" aria-label="加入 AI 对话" onClick={addSelectionToChat}><MessageSquarePlus /></button>
-              </Tip>
-              <Tip text="让 AI 修改选中的内容" side="top">
-                <button className="ai-trigger" aria-label="AI 修改" aria-expanded={!!bubble.ai} aria-pressed={!!bubble.ai} disabled={runs.running} onClick={() => setBubble({ ...bubble, ai: !bubble.ai })}><Sparkles /><span>AI</span><ChevronDown className="chev" /></button>
-              </Tip>
-              {bubble.ai && (
-                <div className="bubble-ai" role="menu" aria-label="AI 修改">
-                  {presets.filter((p) => p.id !== 'continue').map((p) => (
-                    <button key={p.id} role="menuitem" onClick={() => runAi(p.id, '', p.label)}>{p.label}</button>
-                  ))}
-                  <span className="bubble-ai-sep" />
-                  <button role="menuitem" onClick={() => setBubble({ ...bubble, ai: false, custom: true })}><PenLine />自定义指令…</button>
-                </div>
-              )}
-            </>
-          )}
-        </div>
+        <SelectionBubble
+          bubble={bubble}
+          setBubble={setBubble}
+          editor={editorRef.current}
+          custom={custom}
+          setCustom={setCustom}
+          fnNote={fnNote}
+          setFnNote={setFnNote}
+          presets={presets}
+          running={runs.running}
+          onComment={submitComment}
+          onFootnote={submitFootnote}
+          onRunAi={runAi}
+          onAddToChat={addSelectionToChat}
+        />
       )}
 
       {handle && view !== 'side' && (
@@ -1378,35 +1260,11 @@ export function DocPage({ id }: { id: string }) {
         onInsert={insertLinkCard}
       />
 
-      {linkPrompt && (
-        <div className="link-prompt" role="dialog" aria-label="转为链接卡片" style={{ left: Math.min(linkPrompt.x, window.innerWidth - 260), top: linkPrompt.y }}>
-          <span>{linkPrompt.error || (linkPrompt.busy ? '正在生成卡片…' : '转为链接卡片？')}</span>
-          <button type="button" disabled={linkPrompt.busy} onClick={() => void convertLink()}>转换</button>
-          <button type="button" disabled={linkPrompt.busy} onClick={() => setLinkPrompt(null)}>忽略</button>
-        </div>
-      )}
+      {linkPrompt && <LinkPrompt prompt={linkPrompt} onConvert={() => void convertLink()} onDismiss={() => setLinkPrompt(null)} />}
 
-      {upload && (
-        <div className="upload-pill" role="status">
-          <span>{`上传${upload.kind === 'video' ? '视频' : '附件'} ${upload.name} · ${Math.round(upload.fraction * 100)}%${upload.total > 1 ? `（${upload.index}/${upload.total}）` : ''}`}</span>
-          <button type="button" onClick={cancelUploads}>取消</button>
-        </div>
-      )}
+      {upload && <UploadPill upload={upload} onCancel={cancelUploads} />}
 
-      {slash && items.length > 0 && (
-        <div className="slash" style={{
-          left: Math.min(slash.x, window.innerWidth - 296),
-          // Open upward when the menu (max 340px) would run past the bottom of the window.
-          ...(window.innerHeight - slash.y < 350 && slash.above > window.innerHeight - slash.y ? { bottom: window.innerHeight - slash.above } : { top: slash.y }),
-        }} ref={slashListRef} onMouseDown={(e) => e.preventDefault()} role="listbox">
-          {items.map((it, i) => (
-            <button key={it.label} role="option" aria-selected={i === slash.index} onMouseEnter={() => setSlash({ ...slash, index: i })} onClick={() => pickSlash(i)}>
-              <span>{it.label}</span>
-              <span className="muted small">{it.hint}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {slash && items.length > 0 && <SlashMenu slash={slash} items={items} listRef={slashListRef} setSlash={setSlash} onPick={pickSlash} />}
     </div>
     </TooltipProvider>
   )

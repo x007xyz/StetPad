@@ -1,4 +1,4 @@
-import { content, listChanges, projectBlocks } from '@stetpad/crdt'
+import { listChanges, projectBlocks } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -111,20 +111,20 @@ describe('agent tokens and the library MCP bridge', () => {
     }
   }, 30_000)
 
-  it('cannot write to a document over collaboration, only suggest through the bridge', async () => {
+  it('cannot join collaboration, only read and suggest through the bridge', async () => {
     const created = (await post('/api/agent-tokens', { name: 'Sneaky' })).body
     const docId = (await post('/api/import/create', { title: 'Guarded', blocks: [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'Guarded body.' }] }] })).body.id as string
-    const doc = new Y.Doc()
-    const provider = new HocuspocusProvider({ url: base.replace('http', 'ws') + '/collab', name: docId, document: doc, token: created.token })
+    let denied = false
+    const provider = new HocuspocusProvider({
+      url: base.replace('http', 'ws') + '/collab', name: docId, document: new Y.Doc(), token: created.token,
+      onAuthenticationFailed: () => { denied = true },
+    })
     const owner = new Y.Doc()
     const ownerProvider = new HocuspocusProvider({ url: base.replace('http', 'ws') + '/collab', name: docId, document: owner, token: TOKEN })
     try {
       const deadline = Date.now() + 10_000
-      while (!(provider.isSynced && ownerProvider.isSynced) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
-      const before = projectBlocks(owner, 'original').map((b) => b.text)
-      content(doc).delete(0, content(doc).length)
-      await new Promise((r) => setTimeout(r, 500))
-      expect(projectBlocks(owner, 'original').map((b) => b.text)).toEqual(before)
+      while (!(denied && ownerProvider.isSynced) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+      expect(denied).toBe(true)
 
       const tool = (name: string, args: unknown, token = created.token, author = 'Agent') =>
         call(`/api/agent/docs/${docId}/tools/${name}`, { method: 'POST', body: JSON.stringify({ args, author, session: 's' }), token })
@@ -137,6 +137,7 @@ describe('agent tokens and the library MCP bridge', () => {
       const until = Date.now() + 10_000
       while (!listChanges(owner).length && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
       expect(listChanges(owner).find((c) => c.inserted.includes('prose'))).toMatchObject({ author: 'External agent' })
+      expect(projectBlocks(owner, 'original')[0]!.text).toBe('Guarded body.')
     } finally {
       provider.destroy()
       ownerProvider.destroy()
@@ -151,41 +152,19 @@ describe('agent tokens and the library MCP bridge', () => {
     expect(results.map((r: { id: string }) => r.id)).toEqual([inside])
   })
 
-  it('drops open collaboration sessions when the token is revoked or the document leaves the scope', async () => {
-    const waitFor = async (ok: () => boolean) => {
-      const deadline = Date.now() + 10_000
-      while (!ok() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
-      expect(ok()).toBe(true)
-    }
-    const connect = (token: string, name: string) => {
-      const state = { synced: false, closed: 0, denied: false }
-      const provider = new HocuspocusProvider({
-        url: base.replace('http', 'ws') + '/collab', name, document: new Y.Doc(), token,
-        onSynced: () => { state.synced = true },
-        onClose: () => { state.closed++ },
-        onAuthenticationFailed: () => { state.denied = true },
-      })
-      return { provider, state }
-    }
+  it('refuses bridge tools once the token is revoked or the document leaves the scope', async () => {
+    const tool = (docId: string, token: string) =>
+      call(`/api/agent/docs/${docId}/tools/document_outline`, { method: 'POST', body: JSON.stringify({ args: {} }), token })
     const revoked = (await post('/api/agent-tokens', { name: 'Gone' })).body
-    const a0 = connect(revoked.token, ids.loose)
     const scoped = (await post('/api/agent-tokens', { name: 'Drafts only', folders: [ids.folderA] })).body
-    const b0 = connect(scoped.token, ids.a)
     try {
-      await waitFor(() => a0.state.synced && b0.state.synced)
+      expect((await tool(ids.loose, revoked.token)).status).toBe(200)
+      expect((await tool(ids.a, scoped.token)).status).toBe(200)
       await call(`/api/agent-tokens/${revoked.id}`, { method: 'DELETE' })
-      await waitFor(() => a0.state.closed > 0)
-      const again = connect(revoked.token, ids.loose)
-      await waitFor(() => again.state.denied)
-      again.provider.destroy()
+      expect((await tool(ids.loose, revoked.token)).status).toBe(401)
       await call(`/api/docs/${ids.a}/folder`, { method: 'PUT', body: JSON.stringify({ folderId: ids.folderB }) })
-      await waitFor(() => b0.state.closed > 0)
-      const moved = connect(scoped.token, ids.a)
-      await waitFor(() => moved.state.denied)
-      moved.provider.destroy()
+      expect((await tool(ids.a, scoped.token)).status).toBe(404)
     } finally {
-      a0.provider.destroy()
-      b0.provider.destroy()
       await call(`/api/docs/${ids.a}/folder`, { method: 'PUT', body: JSON.stringify({ folderId: ids.folderA }) })
     }
   }, 30_000)

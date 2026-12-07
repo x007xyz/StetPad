@@ -212,13 +212,9 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     token.startsWith('agr_') ? runTokens.get(token) ?? null : store.userByAgentToken(token)
 
   const collab = new Collab(store, async (token, documentId) => {
-    if (token.startsWith('agt_') || token.startsWith('agr_')) {
-      const agentUser = await agentByToken(token)
-      const doc = await store.getDoc(documentId)
-      if (!agentUser || !doc || doc.user_id !== agentUser.user.id || !inScope(agentUser.scope, doc)) return null
-      // Agents only read here. Their edits go through /api/agent, where the server writes them as suggestions.
-      return { user: agentUser.user, readOnly: true, agentTokenId: agentUser.scope.tokenId }
-    }
+    // Agents never join collaboration: their bridge reads and suggests through /api/agent,
+    // so a bridge from before that change fails loudly instead of losing its edits.
+    if (token.startsWith('agt_') || token.startsWith('agr_')) return null
     const user = await userByToken(token)
     const doc = await store.liveKind(documentId)
     // A library clip opens read-only: it is a saved copy of a page, never edited.
@@ -719,7 +715,6 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
     const id = c.req.param('id')
     await store.deleteAgentToken(c.get('user').id, id)
-    collab.closeAgentConnections((tokenId) => tokenId === id)
     await bridge.drop((tokenId) => tokenId === id)
     return c.json({ ok: true })
   })
@@ -1266,7 +1261,6 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     runTokens.set(runToken, { user: c.get('user'), scope: { tokenId, folders: null, docs: [d.doc.id], canEdit: true } })
     const endRun = (): void => {
       runTokens.delete(runToken)
-      collab.closeAgentConnections((t) => t === tokenId)
       void bridge.drop((t) => t === tokenId)
     }
     try {

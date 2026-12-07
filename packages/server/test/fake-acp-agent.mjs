@@ -2,6 +2,7 @@
 // connects to the MCP server it is given, and makes one edit. No model involved.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
@@ -15,6 +16,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (msg.method === 'initialize') send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } })
   else if (msg.method === 'session/new') {
     const s = msg.params.mcpServers[0]
+    // Left in the agent's workspace so the test can check what the bridge was given.
+    writeFileSync('bridge-token.txt', s.args[s.args.indexOf('--token') + 1])
     mcp = new Client({ name: 'fake-agent', version: '0' })
     await mcp.connect(new StdioClientTransport({ command: s.command, args: s.args, env: { ...process.env, ...Object.fromEntries(s.env.map((e) => [e.name, e.value])) } }))
     send({ id: msg.id, result: { sessionId: 's1' } })

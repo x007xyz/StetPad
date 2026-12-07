@@ -32,7 +32,7 @@ export interface TopicRow { id: string; name: string; created_at: number; n: num
 /** A single-level group of documents, owned by its creator. */
 /** A long-lived token an external agent's MCP bridge uses. `folders` null: every document. */
 export interface AgentTokenRow { id: string; name: string; folders: string[] | null; can_edit: boolean; created_at: number; last_used_at: number }
-export interface AgentScope { tokenId: string; folders: string[] | null; canEdit: boolean }
+export interface AgentScope { tokenId: string; folders: string[] | null; canEdit: boolean; /** Only these documents (an external agent run). */ docs?: string[] }
 export interface FolderRow { id: string; user_id: string; space_id: string | null; name: string; created_at: number }
 export interface VersionRow {
   id: string; document_id: string; label: string | null; trigger: string; author: string

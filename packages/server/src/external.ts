@@ -180,7 +180,7 @@ export class ExternalAgents {
   }
 
   /** `custom` is the calling user's own agent list. */
-  async start(agentId: string, prompt: string, documentId: string, mcp: { command: string; args: string[]; env?: Record<string, string> }, custom: AgentDef[] = []): Promise<string> {
+  async start(agentId: string, prompt: string, documentId: string, mcp: { command: string; args: string[]; env?: Record<string, string> }, custom: AgentDef[] = [], onEnd?: () => void): Promise<string> {
     const def = agents(custom).find((a) => a.id === agentId)
     const how = def ? this.launch(def) : null
     if (!def || !how) throw new Error('这台电脑上没有找到这个 Agent')
@@ -206,6 +206,7 @@ export class ExternalAgents {
       run.status = status
       run.error = error
       child.kill()
+      onEnd?.()
       void this.collab.snapshot(documentId, 'after-ai', 'system').catch(() => {})
     }
 

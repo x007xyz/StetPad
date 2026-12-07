@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -115,6 +115,12 @@ describe('external agents', () => {
     }
     expect(run).toMatchObject({ status: 'done', agent: 'My Agent', text: 'Replaced one word.' })
     expect(run.steps).toContain('document_replace_block')
+
+    // The agent gets a token for this document only, not the app's own, and it ends with the run.
+    const runToken = readFileSync(join(dir, 'agent-workspace', 'bridge-token.txt'), 'utf8')
+    expect(runToken).toMatch(/^agr_/)
+    expect((await call('/api/docs', { headers: { authorization: `Bearer ${runToken}` } })).status).toBe(401)
+    expect((await call(`/api/agent/docs/${id}/tools/document_outline`, { method: 'POST', body: '{}', headers: { authorization: `Bearer ${runToken}` } })).status).toBe(401)
   }, 30_000)
 
   it('refuses to start an agent that is not installed', async () => {

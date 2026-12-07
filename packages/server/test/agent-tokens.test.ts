@@ -1,4 +1,4 @@
-import { listChanges, projectBlocks } from '@stetpad/crdt'
+import { content, listChanges, projectBlocks } from '@stetpad/crdt'
 import { HocuspocusProvider } from '@hocuspocus/provider'
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -108,6 +108,38 @@ describe('agent tokens and the library MCP bridge', () => {
     } finally {
       await client.close()
       provider.destroy()
+    }
+  }, 30_000)
+
+  it('cannot write to a document over collaboration, only suggest through the bridge', async () => {
+    const created = (await post('/api/agent-tokens', { name: 'Sneaky' })).body
+    const docId = (await post('/api/import/create', { title: 'Guarded', blocks: [{ type: 'paragraph', attrs: {}, delta: [{ insert: 'Guarded body.' }] }] })).body.id as string
+    const doc = new Y.Doc()
+    const provider = new HocuspocusProvider({ url: base.replace('http', 'ws') + '/collab', name: docId, document: doc, token: created.token })
+    const owner = new Y.Doc()
+    const ownerProvider = new HocuspocusProvider({ url: base.replace('http', 'ws') + '/collab', name: docId, document: owner, token: TOKEN })
+    try {
+      const deadline = Date.now() + 10_000
+      while (!(provider.isSynced && ownerProvider.isSynced) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+      const before = projectBlocks(owner, 'original').map((b) => b.text)
+      content(doc).delete(0, content(doc).length)
+      await new Promise((r) => setTimeout(r, 500))
+      expect(projectBlocks(owner, 'original').map((b) => b.text)).toEqual(before)
+
+      const tool = (name: string, args: unknown, token = created.token, author = 'Agent') =>
+        call(`/api/agent/docs/${docId}/tools/${name}`, { method: 'POST', body: JSON.stringify({ args, author, session: 's' }), token })
+      expect((await tool('document_withdraw', { change_ids: ['x'] }, (await post('/api/agent-tokens', { name: 'R', canEdit: false })).body.token)).status).toBe(403)
+      expect((await tool('document_replace_block', { block_id: 1 })).status).toBe(400)
+      expect((await tool('no_such_tool', {})).status).toBe(404)
+      const read = (await tool('document_read', {})).body.result as string
+      const blockId = /\[([\w-]+)\]/.exec(read)![1]!
+      expect((await tool('document_edit_text', { block_id: blockId, old_text: 'body', new_text: 'prose' }, created.token, '我')).body.result).toMatchObject({ ok: true })
+      const until = Date.now() + 10_000
+      while (!listChanges(owner).length && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
+      expect(listChanges(owner).find((c) => c.inserted.includes('prose'))).toMatchObject({ author: 'External agent' })
+    } finally {
+      provider.destroy()
+      ownerProvider.destroy()
     }
   }, 30_000)
 

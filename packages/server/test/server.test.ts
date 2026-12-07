@@ -412,9 +412,10 @@ describe('server', () => {
     await until(() => projectBlocks(owner.doc, 'physical').length === 1, 'owner synced')
     const blockId = projectBlocks(owner.doc, 'physical')[0]!.blockId
 
+    const agentToken = (await call('/api/agent-tokens', { method: 'POST', body: JSON.stringify({ name: 'Pi' }) })).body.token as string
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: ['--import', 'tsx', join(__dirname, '../src/mcp.ts'), '--url', base, '--token', token, '--doc', id, '--author', 'Pi'],
+      args: ['--import', 'tsx', join(__dirname, '../src/mcp.ts'), '--url', base, '--token', agentToken, '--doc', id, '--author', 'Pi'],
     })
     const client = new Client({ name: 'test', version: '0' })
     await client.connect(transport)

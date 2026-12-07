@@ -3,6 +3,24 @@ import { describe, expect, it } from 'vitest'
 import { blocksToDocx, blocksToHtml, blocksToMarkdown, fileToBlocks, htmlToBlocks, protectInlineMath, restoreInlineMath, type Block } from '../src/content'
 import { mathToSvg } from '../src/render'
 
+/**
+ * How much longer `run` takes on 4n than on n: about 4 for linear work, 16 for quadratic.
+ * A ratio rather than a wall-clock limit, so a slow or busy CI machine does not fail the test.
+ */
+function growth(run: (n: number) => void, n: number): number {
+  const best = (k: number): number => {
+    let min = Number.POSITIVE_INFINITY
+    for (let i = 0; i < 3; i++) {
+      const start = performance.now()
+      run(k)
+      min = Math.min(min, performance.now() - start)
+    }
+    return min
+  }
+  run(n)
+  return best(4 * n) / Math.max(best(n), 1)
+}
+
 const para = (delta: Block['delta']): Block => ({ type: 'paragraph', attrs: {}, delta })
 const math = (insert: string): Block['delta'][number] => ({ insert, attributes: { math: true } })
 const enc = (s: string): Uint8Array => new TextEncoder().encode(s)
@@ -165,29 +183,24 @@ describe('inline math import from Markdown', () => {
   it('reads CRLF files like LF files, in linear time', () => {
     const src = 'Example:\n\n    <a href="u"> $x$\n\nsee https://e.com/$a$b $y$\n'
     expect(protectInlineMath(src.replace(/\n/g, '\r\n'))).toEqual(protectInlineMath(src))
-    const start = performance.now()
     expect(protectInlineMath('p $x$\r\n\r\n'.repeat(20000)).tex).toHaveLength(20000)
-    expect(performance.now() - start).toBeLessThan(1000)
+    expect(growth((n) => protectInlineMath('p $x$\r\n\r\n'.repeat(n)), 5000)).toBeLessThan(10)
   })
 
   it('scans many formula lines with many link definitions in linear time', () => {
-    const md = '$x$ [a](u)\n'.repeat(5000) + '\n' + Array.from({ length: 5000 }, (_, i) => `[r${i}]: https://e.com/${i}`).join('\n')
-    const start = performance.now()
-    expect(protectInlineMath(md).tex).toHaveLength(5000)
-    expect(performance.now() - start).toBeLessThan(1000)
+    const md = (n: number): string =>
+      '$x$ [a](u)\n'.repeat(n) + '\n' + Array.from({ length: n }, (_, i) => `[r${i}]: https://e.com/${i}`).join('\n')
+    expect(protectInlineMath(md(5000)).tex).toHaveLength(5000)
+    expect(growth((n) => protectInlineMath(md(n)), 1250)).toBeLessThan(10)
   })
 
   it('scans a line of many formulas in linear time', () => {
-    const start = performance.now()
-    const { tex } = protectInlineMath('$x$ '.repeat(20000))
-    expect(tex).toHaveLength(20000)
-    expect(performance.now() - start).toBeLessThan(200)
+    expect(protectInlineMath('$x$ '.repeat(20000)).tex).toHaveLength(20000)
+    expect(growth((n) => protectInlineMath('$x$ '.repeat(n)), 20000)).toBeLessThan(10)
   })
 
   it('scans a link with many angle brackets and no closing paren in linear time', () => {
-    const start = performance.now()
-    protectInlineMath(`[a](${'<b>'.repeat(5000)} "( $x$`)
-    expect(performance.now() - start).toBeLessThan(200)
+    expect(growth((n) => protectInlineMath(`[a](${'<b>'.repeat(n)} "( $x$`), 5000)).toBeLessThan(10)
   })
 
   it('leaves dollars inside a double- or triple-backtick code span alone', () => {

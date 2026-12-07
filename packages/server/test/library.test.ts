@@ -65,6 +65,7 @@ describe('canonical urls and chunks', () => {
     expect(canonicalUrl('not a url')).toBeNull()
     expect(canonicalUrl('https://mobile.twitter.com/ada/status/123/photo/1?s=20&t=abc')).toBe('https://x.com/ada/status/123')
     expect(canonicalUrl('https://x.com/ada/status/123?s=20')).toBe('https://x.com/ada/status/123')
+    expect(canonicalUrl('https://x.com/ada/status/123/quotes')).toBe('https://x.com/ada/status/123/quotes')
   })
   it('unwraps only a fence around the whole answer', () => {
     expect(unwrapFence('```markdown\nText.\n```')).toBe('Text.')

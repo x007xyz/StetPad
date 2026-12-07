@@ -29,7 +29,7 @@ export function canonicalUrl(raw: string): string | null {
     return null
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
-  const post = X_HOSTS.test(u.hostname) && /^\/(\w+)\/status\/(\d+)/.exec(u.pathname)
+  const post = X_HOSTS.test(u.hostname) && /^\/(\w+)\/status\/(\d+)(\/(photo|video)\/\d+)?\/?$/.exec(u.pathname)
   if (post) return `https://x.com/${post[1]}/status/${post[2]}`
   u.hash = ''
   for (const key of [...u.searchParams.keys()]) if (TRACKING_PARAMS.test(key)) u.searchParams.delete(key)

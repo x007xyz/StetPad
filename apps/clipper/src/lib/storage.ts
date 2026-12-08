@@ -13,6 +13,7 @@ const DEFAULT_PREFS: ClipperPrefs = {
   lang: '简体中文',
   summary: false,
   modelId: '',
+  autoClip: {},
 }
 
 /** Only the desktop profile is supported; older hosted-web profiles are ignored. */

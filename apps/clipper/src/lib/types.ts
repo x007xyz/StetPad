@@ -32,6 +32,8 @@ export interface ClipperPrefs {
   lang: string
   summary: boolean
   modelId: string
+  /** Platforms (by id) where saving a post, e.g. bookmarking on X, clips it automatically. */
+  autoClip: Record<string, boolean>
 }
 
 export interface PendingPair {
@@ -118,3 +120,19 @@ export interface SaveClipRequest {
 export type SaveClipResult =
   | { ok: true; clip: LibraryClip; replaced: string | null; omittedBlockCount: number; baseUrl: string }
   | { ok: false; duplicate: LibraryClip }
+
+/** A post read from a platform page when the user saves it there. */
+export interface AutoClipPost {
+  url: string
+  title: string
+  author?: string
+  siteName: string
+  publishedAt?: string
+  blocks: Block[]
+}
+
+export type AutoClipResult =
+  | { status: 'saved'; omittedBlockCount: number }
+  | { status: 'duplicate' }
+  | { status: 'disabled' }
+  | { status: 'unpaired' }

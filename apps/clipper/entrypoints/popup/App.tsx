@@ -1,5 +1,5 @@
 import { blocksToMarkdown, collectImageUrls } from '@stetpad/clip'
-import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, Laptop, Loader2, Settings2, Sparkles, Unplug } from 'lucide-react'
+import { Laptop, Loader2, Settings2, Sparkles, } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { browser } from 'wxt/browser'
 import {
@@ -14,7 +14,6 @@ import {
   resolveProfile,
 } from '../../src/lib/api'
 import { autoClipActive } from '../../src/lib/auto-clip'
-import { clipOverflowNotice } from '../../src/lib/i18n'
 import { extractActiveTab } from '../../src/lib/inject'
 import { detectBrowserName, generatePkcePair, parseConnectionCode, randomHex } from '../../src/lib/pkce'
 import {
@@ -28,6 +27,10 @@ import {
 } from '../../src/lib/storage'
 import { AUTO_CLIP_PLATFORMS, type AutoClipPlatform } from '../../src/lib/platforms'
 import { CLIP_TYPES } from '../../src/lib/types'
+import { ConnectView } from './ConnectView'
+import { DoneView } from './DoneView'
+import { StetpadLogo } from './StetpadLogo'
+import type { Saved } from './types'
 import type {
   BodyMode,
   ClipType,
@@ -52,7 +55,6 @@ const BODY_MODES: { id: BodyMode; label: string }[] = [
 ]
 
 type Reply<T> = { ok: true; result: T } | { ok: false; error: string; unauthorized?: boolean }
-type Saved = Extract<SaveClipResult, { ok: true }> & Pick<PreparedClip, 'uploadedImages' | 'skippedImages'>
 
 function isLocalOrigin(origin: string): boolean {
   try {
@@ -418,148 +420,32 @@ export function App() {
 
   if (view === 'connect') {
     return (
-      <div className="flex flex-col gap-3 p-4">
-        <header className="flex items-center justify-between border-b border-[var(--border)] pb-3">
-          <div className="flex items-center gap-2">
-            <StetpadLogo />
-            <div>
-              <h1 className="text-sm font-bold leading-tight">连接 Stetpad</h1>
-              <p className="text-[11px] text-[var(--muted)]">连接本机 Stetpad 桌面应用后即可剪藏</p>
-            </div>
-          </div>
-          {profiles.local && (
-            <button
-              type="button"
-              onClick={() => void bootstrap()}
-              className="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-xs hover:bg-[var(--soft)]"
-            >
-              返回剪藏
-            </button>
-          )}
-        </header>
-
-        {/* Desktop card */}
-        <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 font-semibold">
-              <Laptop className="size-4" />
-              <span>本机桌面端</span>
-            </div>
-            {profiles.local ? (
-              <span className="rounded-full bg-[#e6f4ea] px-2 py-0.5 text-[11px] font-medium text-[var(--ok)]">已连接</span>
-            ) : desktopDetected ? (
-              <span className="text-[11px] text-[var(--ok)]">运行中</span>
-            ) : (
-              <span className="text-[11px] text-[var(--muted)]">未运行</span>
-            )}
-          </div>
-          {profiles.local ? (
-            <div className="mt-2 flex items-center justify-between text-xs text-[var(--muted)]">
-              <span className="truncate">{profiles.local.baseUrl}</span>
-              <button
-                type="button"
-                onClick={() => void disconnect()}
-                className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
-              >
-                <Unplug className="size-3" /> 断开
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={!!connBusy}
-              onClick={() => void connectDesktop()}
-              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--ink)] px-3 py-1.5 text-xs font-medium text-[var(--paper)] hover:opacity-90"
-            >
-              {connBusy === 'desktop' ? <Loader2 className="size-3.5 animate-spin" /> : <Laptop className="size-3.5" />}
-              <span>{desktopDetected ? '一键连接桌面端' : '唤醒并连接桌面端'}</span>
-            </button>
-          )}
-        </section>
-
-        {profiles.local && (
-          <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
-            <div className="font-semibold">自动剪藏</div>
-            {AUTO_CLIP_PLATFORMS.map((p) => (
-              <label key={p.id} className="mt-2 flex cursor-pointer items-center gap-2 text-xs">
-                <input type="checkbox" checked={!!autoClip[p.id]} onChange={(e) => void toggleAutoClip(p, e.target.checked)} />
-                <span>在 {p.label} 上收藏帖子时，自动剪藏到资料库</span>
-              </label>
-            ))}
-            <p className="m-0 mt-1.5 text-[11px] text-[var(--muted)]">保存原文，放进上次选的主题。打开时会请求访问该网站的权限。</p>
-          </section>
-        )}
-
-        {/* Manual fallback */}
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2">
-          <button
-            type="button"
-            onClick={() => setShowManual((v) => !v)}
-            className="flex w-full items-center justify-between text-xs font-medium text-[var(--muted)]"
-          >
-            <span>使用连接码手动绑定（stetpad1:...）</span>
-            {showManual ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-          </button>
-          {showManual && (
-            <div className="mt-2 flex gap-1.5">
-              <input
-                type="text"
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-                placeholder="粘贴连接码…"
-                className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--paper)] px-2 py-1 text-xs outline-none focus:border-[var(--ink)]"
-              />
-              <button
-                type="button"
-                disabled={!manualCode.trim() || !!connBusy}
-                onClick={() => void connectManual()}
-                className="rounded-lg border border-[var(--border)] bg-[var(--soft)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--border)]"
-              >
-                绑定
-              </button>
-            </div>
-          )}
-        </div>
-
-        {connError && <p className="m-0 text-xs text-[var(--accent)]">{connError}</p>}
-      </div>
+      <ConnectView
+        profile={profiles.local}
+        desktopDetected={desktopDetected}
+        connBusy={connBusy}
+        connError={connError}
+        autoClip={autoClip}
+        showManual={showManual}
+        manualCode={manualCode}
+        onBack={() => void bootstrap()}
+        onDisconnect={() => void disconnect()}
+        onConnectDesktop={() => void connectDesktop()}
+        onToggleAutoClip={(p, on) => void toggleAutoClip(p, on)}
+        onToggleManual={() => setShowManual((v) => !v)}
+        onManualCode={setManualCode}
+        onConnectManual={() => void connectManual()}
+      />
     )
   }
 
   if (view === 'done' && result) {
-    const topic = topics.find((t) => t.id === result.clip.topic_id)
     return (
-      <div className="flex min-h-[460px] flex-col items-center justify-center gap-3 p-6 text-center">
-        <CheckCircle2 className="size-10 text-[var(--ok)]" />
-        <h2 className="m-0 text-base font-bold">{result.replaced ? '已覆盖资料库里的这个网页' : '已保存到资料库'}</h2>
-        <p className="m-0 text-xs text-[var(--muted)]">
-          {topic ? `放在主题“${topic.name}”。` : '资料库里标为未读。'}
-          {result.uploadedImages > 0 && `已转存 ${result.uploadedImages} 张图片。`}
-          {result.skippedImages > 0 && `${result.skippedImages} 张图片保留原链接。`}
-        </p>
-        {!!result.omittedBlockCount && (
-          <p role="alert" className="m-0 rounded-lg border border-[var(--border)] bg-[var(--soft)] p-2 text-xs text-[var(--ink)]">
-            {clipOverflowNotice(result.omittedBlockCount)}
-          </p>
-        )}
-        <div className="mt-2 flex gap-2">
-          <button
-            type="button"
-            onClick={() => window.close()}
-            className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--soft)]"
-          >
-            关闭
-          </button>
-          <button
-            type="button"
-            onClick={() => void openInStetpad()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
-          >
-            <span>在 Stetpad 中打开</span>
-            <ExternalLink className="size-3.5" />
-          </button>
-        </div>
-      </div>
+      <DoneView
+        result={result}
+        topic={topics.find((t) => t.id === result.clip.topic_id)}
+        onOpen={() => void openInStetpad()}
+      />
     )
   }
 
@@ -766,17 +652,5 @@ export function App() {
         </>
       )}
     </div>
-  )
-}
-
-function StetpadLogo() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect width="24" height="24" rx="6" fill="#2A251F" />
-      <rect x="6" y="6.5" width="9" height="1.8" rx="0.9" fill="#FBF6EC" />
-      <rect x="6" y="11" width="11" height="1.8" rx="0.9" fill="#D63F2A" />
-      <rect x="6" y="15.5" width="7.5" height="1.8" rx="0.9" fill="#FBF6EC" />
-      <path d="M18.5 13.5L19.4 16L21.9 16.9L19.4 17.8L18.5 20.3L17.6 17.8L15.1 16.9L17.6 16L18.5 13.5Z" fill="#D63F2A" />
-    </svg>
   )
 }

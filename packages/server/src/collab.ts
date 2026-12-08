@@ -40,7 +40,7 @@ export class Collab {
   constructor(
     private store: Store,
     /** Who the token is, and whether it may use this document. Null: no access. */
-    private authorize: (token: string, documentId: string) => Promise<{ user: User; readOnly: boolean; agentTokenId?: string } | null>,
+    private authorize: (token: string, documentId: string) => Promise<{ user: User; readOnly: boolean } | null>,
   ) {
     this.hocuspocus = new Hocuspocus({
       debounce: 800,
@@ -50,7 +50,7 @@ export class Collab {
         if (!access) throw new Error('forbidden')
         // Enforced here, not in the page: a read-only connection cannot write.
         connectionConfig.readOnly = access.readOnly
-        return { user: access.user, agentTokenId: access.agentTokenId }
+        return { user: access.user }
       },
       onLoadDocument: async ({ documentName, document }) => {
         const { state, updates } = await this.store.loadState(documentName)
@@ -87,20 +87,6 @@ export class Collab {
         }
       },
     })
-  }
-
-  /**
-   * Drops the WebSocket connections of external agents that `match` (all of them by default).
-   * Their access was granted when they connected, so this runs when it may have changed;
-   * a client that reconnects is authorized again.
-   */
-  closeAgentConnections(match: (tokenId: string, documentId: string) => boolean = () => true): void {
-    for (const [name, document] of this.hocuspocus.documents) {
-      for (const conn of document.getConnections()) {
-        const tokenId = (conn.context as { agentTokenId?: string } | undefined)?.agentTokenId
-        if (tokenId && match(tokenId, name)) conn.close()
-      }
-    }
   }
 
   /** Run `fn` against the live document, as a participant inside the server. */

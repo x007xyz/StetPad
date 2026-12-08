@@ -21,7 +21,10 @@ import { sqliteSql, Store, type AgentScope, type DocRow, type FolderRow, type Sq
 import { addToClaude, bridgeLaunch, claudeAddArgs, codexBlock, codexConfigFile, type ConnectTarget, installSkill, skillDest, TARGET_LABEL, writeCodexConfig } from './connect'
 import { Adapters } from './adapters'
 import { ExternalAgents, parseStoredAgents, } from './external'
+import { BridgeSessions } from './bridge-sessions'
+import { BRIDGE_TOOLS } from './bridge-tools'
 import { generateText } from 'ai'
+import { z } from 'zod'
 import {
   builtinKey,
   customKey,
@@ -200,15 +203,18 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   }
 
   /** Whether an agent token's scope covers a document. */
-  const inScope = (scope: AgentScope, doc: DocRow): boolean => !scope.folders || (!!doc.folder_id && scope.folders.includes(doc.folder_id))
+  const inScope = (scope: AgentScope, doc: DocRow): boolean =>
+    (!scope.folders || (!!doc.folder_id && scope.folders.includes(doc.folder_id))) && (!scope.docs || scope.docs.includes(doc.id))
+
+  /** Tokens of running external agents, each covering the one document it was started on. Never stored. */
+  const runTokens = new Map<string, { user: User; scope: AgentScope }>()
+  const agentByToken = async (token: string): Promise<{ user: User; scope: AgentScope } | null> =>
+    token.startsWith('agr_') ? runTokens.get(token) ?? null : store.userByAgentToken(token)
 
   const collab = new Collab(store, async (token, documentId) => {
-    if (token.startsWith('agt_')) {
-      const agentUser = await store.userByAgentToken(token)
-      const doc = await store.getDoc(documentId)
-      if (!agentUser || !doc || doc.user_id !== agentUser.user.id || !inScope(agentUser.scope, doc)) return null
-      return { user: agentUser.user, readOnly: !agentUser.scope.canEdit, agentTokenId: agentUser.scope.tokenId }
-    }
+    // Agents never join collaboration: their bridge reads and suggests through /api/agent,
+    // so a bridge from before that change fails loudly instead of losing its edits.
+    if (token.startsWith('agt_') || token.startsWith('agr_')) return null
     const user = await userByToken(token)
     const doc = await store.liveKind(documentId)
     // A library clip opens read-only: it is a saved copy of a page, never edited.
@@ -299,6 +305,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   )
   const adapters = new Adapters(join(config.dataDir, 'adapters'), config.nodeCommand ?? { command: process.execPath }, config.adapterFetch)
   const external = new ExternalAgents(collab, join(config.dataDir, 'agent-workspace'), adapters)
+  const bridge = new BridgeSessions(collab)
 
   const app = new Hono<Env>()
   let port = config.port
@@ -708,7 +715,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (c.get('token') !== localToken) return c.json({ error: 'forbidden' }, 403)
     const id = c.req.param('id')
     await store.deleteAgentToken(c.get('user').id, id)
-    collab.closeAgentConnections((tokenId) => tokenId === id)
+    await bridge.drop((tokenId) => tokenId === id)
     return c.json({ ok: true })
   })
 
@@ -1249,13 +1256,21 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     if (!config.mcpCommand) return c.json({ error: '这个安装没有配置外部 Agent 的桥接程序' }, 501)
     if (!prompt?.trim()) return c.json({ error: '请输入指令' }, 400)
     const userAgents = parseStoredAgents(await store.getSetting(c.get('user').id, 'external-agents'))
+    const runToken = 'agr_' + randomBytes(24).toString('base64url')
+    const tokenId = 'run:' + randomBytes(8).toString('hex')
+    runTokens.set(runToken, { user: c.get('user'), scope: { tokenId, folders: null, docs: [d.doc.id], canEdit: true } })
+    const endRun = (): void => {
+      runTokens.delete(runToken)
+      void bridge.drop((t) => t === tokenId)
+    }
     try {
       const id = await external.start(agentId, prompt.trim(), d.doc.id, {
         ...config.mcpCommand,
-        args: [...config.mcpCommand.args, '--url', `http://127.0.0.1:${port}`, '--token', localToken, '--doc', d.doc.id],
-      }, userAgents)
+        args: [...config.mcpCommand.args, '--url', `http://127.0.0.1:${port}`, '--token', runToken, '--doc', d.doc.id],
+      }, userAgents, endRun)
       return c.json({ id })
     } catch (err) {
+      endRun()
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 409)
     }
   })
@@ -1280,7 +1295,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   const agentApi = new Hono<{ Variables: { agent: { user: User; scope: AgentScope } } }>()
   agentApi.use('*', async (c, next) => {
     const header = c.req.header('authorization') ?? ''
-    const found = await store.userByAgentToken(header.startsWith('Bearer ') ? header.slice(7) : '')
+    const found = await agentByToken(header.startsWith('Bearer ') ? header.slice(7) : '')
     if (!found) return c.json({ error: 'unauthorized' }, 401)
     c.set('agent', found)
     await next()
@@ -1288,7 +1303,9 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
   agentApi.get('/library', async (c) => {
     const { user, scope } = c.get('agent')
     const docs = (await store.listDocs(user.id)).filter((d) => inScope(scope, d))
-    const folders = (await store.listFolders(user.id)).filter((f) => !scope.folders || scope.folders.includes(f.id))
+    const folders = (await store.listFolders(user.id)).filter(
+      (f) => (!scope.folders || scope.folders.includes(f.id)) && (!scope.docs || docs.some((d) => d.folder_id === f.id)),
+    )
     return c.json({
       canEdit: scope.canEdit,
       folders: folders.map((f) => ({ id: f.id, name: f.name })),
@@ -1300,8 +1317,26 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
     const q = (c.req.query('q') ?? '').trim()
     if (!q) return c.json({ results: [] })
     await backfillSearchText(store, user.id)
-    const hits = await store.searchDocs(user.id, q, 'doc', 30, scope.folders)
+    const hits = (await store.searchDocs(user.id, q, 'doc', scope.docs ? 1000 : 30, scope.folders)).filter((h) => !scope.docs || scope.docs.includes(h.id))
     return c.json({ results: hits.slice(0, 20).map((h) => ({ id: h.id, title: h.title, folderId: h.folder_id, snippet: h.snippet })) })
+  })
+  // The bridge's document tools run here, on the server's replica: edits can only be suggestions.
+  agentApi.post('/docs/:id/tools/:name', async (c) => {
+    const { user, scope } = c.get('agent')
+    const doc = await store.getDoc(c.req.param('id'))
+    if (!doc || doc.user_id !== user.id || !inScope(scope, doc)) return c.json({ error: 'not found' }, 404)
+    const tool = BRIDGE_TOOLS.find((t) => t.name === c.req.param('name'))
+    if (!tool) return c.json({ error: 'unknown tool' }, 404)
+    if (tool.edits && !scope.canEdit) return c.json({ error: 'read-only' }, 403)
+    const body = await c.req.json<{ args?: unknown; author?: unknown; session?: unknown }>().catch(() => null)
+    const args = z.object(tool.shape).safeParse(body?.args ?? {})
+    if (!args.success) return c.json({ error: args.error.message }, 400)
+    const named = typeof body?.author === 'string' ? body.author.trim().slice(0, 60) : ''
+    // The desktop user's own suggestions carry the name '我'; an agent can't take it and withdraw them.
+    const author = named && named !== '我' ? named : 'External agent'
+    const session = typeof body?.session === 'string' ? body.session.slice(0, 64) : ''
+    const tools = await bridge.tools(scope.tokenId, session, doc.id, author)
+    return c.json({ result: tool.run(tools, args.data) })
   })
   app.route('/api/agent', agentApi)
   app.route('/api', api)
@@ -1442,6 +1477,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       await backingUp?.catch(() => {})
       await uploads.close()
       external.stopAll()
+      await bridge.drop()
       collab.hocuspocus.flushPendingStores()
       await new Promise((r) => setTimeout(r, 50))
       // Open sockets (desktop windows, agents) would keep the server from closing.

@@ -11,8 +11,8 @@
     "lint": "biome lint"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
-    "@playwright/test": "^1.65.1",
+    "@biomejs/biome": "2.6.10",
+    "@playwright/test": "^1.65.2",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   },

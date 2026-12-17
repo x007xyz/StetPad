@@ -19,18 +19,18 @@
   "dependencies": {
     "@stetpad/clip": "workspace:*",
     "defuddle": "^0.19.13",
-    "lucide-react": "^1.84.0",
+    "lucide-react": "^1.91.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "linkedom": "^0.18.15",
     "tailwindcss": "^4",
-    "web-ext": "^10.5.0",
+    "web-ext": "^10.10.0",
     "wxt": "^0.21.5"
   }
 }
